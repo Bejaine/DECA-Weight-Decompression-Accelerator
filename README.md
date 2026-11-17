@@ -1,0 +1,88 @@
+# DECA-style weight decompressor: RTL + golden model
+
+INT4 + bitmap tiles in, dense BF16 tiles out. Bluespec RTL parameterised by
+W (elements per chunk) and L (INT4 values dequantised per cycle), a bit-exact
+Python golden model, a cycle-accurate Python twin of the RTL, the analytical
+bubble model, and the sweep / synthesis / plot scripts for E1, E2, E4, E6.
+
+## Status (read this first)
+
+| Piece | State |
+|---|---|
+| Python golden model, analytical model, cycle twin | tested: `make test` (30 tests), `make smoke` |
+| Sweeps, plots, Yosys flow, stat parser | tested (Yosys 0.33, on stand-in Verilog) |
+| Bluespec (`bsv/*.bsv`) | compiles with bsc 2026.01; Bluesim bit-exact and counter-exact vs. the twin at W8L4, W8L8, W16L4, W16L8 (17 Nov) |
+| `setup_fedora.sh native`, OPT-125M download | untested (package names / network) |
+
+The cycle twin (`python/deca/cyclesim.py`) mirrors `Decompressor.bsv` rule by
+rule and passes every test, so the *design* is validated; what is unverified
+is that the Bluespec text says the same thing. First job on Day 1:
+
+    make sim W=8 L=8 && make smoke BACKEND=both
+
+`BACKEND=both` runs Bluesim and the twin on the same tiles and stops at the
+first output or counter difference.
+
+## Setup
+
+    Ubuntu:  ./setup/setup_ubuntu.sh
+    Fedora:  ./setup/setup_fedora.sh        # Ubuntu 24.04 distrobox (recommended)
+             ./setup/setup_fedora.sh native # build bsc from source instead
+
+Use the distrobox on Fedora so both of you run the same bsc and Yosys; LUT
+counts change between Yosys versions, so do the whole E4 sweep on one setup.
+`NO_TORCH=1` skips torch/transformers for whoever does not run E2.
+
+## Daily commands
+
+    source .venv/bin/activate
+    make test                         # golden + cycle-model tests
+    make sim W=32 L=8                 # one Bluesim binary  -> build/W32_L8_D2/simTb
+    make sims                         # all nine (W, L) points
+    make smoke BACKEND=both           # the 23 Nov bit-exact gate
+    make e1 BACKEND=bluesim           # E1 -> results/results.csv
+    PYTHONPATH=python python -m deca.real_weights --layer 5 --proj fc1 --density 0.5 0.3
+    make e2 BACKEND=bluesim           # E2 on results/tiles_*.npz (clustered proxy if none)
+    make synth-all                    # E4 -> results/synth.csv
+    make plots                        # the four plots -> results/*.png
+
+Every target also works with `BACKEND=cyclesim` (the default), so the Python
+person is never blocked on the RTL.
+
+## Layout
+
+    bsv/DecaTypes.bsv      parameters, types, dequant LUT, crossbar, scale, aligner shifters
+    bsv/CFFifo.bsv         conflict-free FIFO with explicit status (why: see file header)
+    bsv/Decompressor.bsv   the three-stage pipeline + counters
+    bsv/Tb.bsv             memory model (B bits/cycle), consumer model (T), CSV line
+    python/deca/fmt.py     THE SPEC: format, quantiser, compressor, golden decompressor
+    python/deca/model.py   binomial model, DECA Sec. 6.2 formula, exact counter, dispersion
+    python/deca/cyclesim.py  cycle twin of Decompressor.bsv + Tb.bsv
+    python/deca/vectors.py   hex files in, Bluesim stdout out
+    python/deca/sweep.py     smoke / e1 / e2 / e6
+    python/deca/real_weights.py  OPT-125M -> pruned, quantised tiles
+    synth/                 Yosys script + per-block area parser
+
+## Spec decisions made in code (confirm on Day 1)
+
+1. Nibble stream is padded to a 32-bit word at the end of every tile; the
+   aligner drops the pad with the tile's last chunk.
+2. Scaling: zero stays +0.0; exponent underflow gives signed zero; overflow
+   gives signed max finite (0x7F7F / 0xFF7F). No subnormals, no NaN/Inf.
+3. Quantiser: per row, scale 2^k with k = ceil(log2(max|w| / 7)); weights that
+   round to 0 lose their bitmap bit. **Densities in every plot are measured
+   after quantisation**, not the nominal pruning density.
+4. A chunk with K nonzeros takes max(1, ceil(K/L)) cycles in `rl_front`.
+5. L is DECA's dequant capacity Lq. DECA's 4-bit baseline is Lq = 32 (bubble-free).
+6. B is in bits per cycle (cfg.hex), T = 16, memory latency is a start-up delay.
+7. Counters: every `rl_front` cycle with tiles outstanding is exactly one of
+   busy / in_empty / out_full; bubble is a subset of busy.
+
+## If the first bsc run complains
+
+- A numeric-type mismatch on `concat(t)` or `pack(ws)`: add an explicit
+  intermediate with the size bsc reports, or `unpack(pack(...))`.
+- "Rule ... conflicts" warnings in the `-show-schedule` output: there should
+  be none; if one appears, some rule reads a FIFO status after its commit.
+- RegFile load warnings: the hex files are padded to the full index range
+  (4096 / 16384 / 4096 / 16 lines); check the binary ran in the run directory.

@@ -1,0 +1,189 @@
+"""Cycle-accurate Python twin of bsv/Decompressor.bsv + bsv/Tb.bsv.
+
+Every rule reads start-of-cycle state and all FIFOs commit at the end of the
+cycle, exactly like the CFFifo in the RTL. Use it to (1) get E1/E2 numbers
+before the Bluespec compiles, and (2) as the oracle when RTL cycle counts
+disagree: the counters must match this model number for number.
+"""
+from dataclasses import dataclass
+from .fmt import DEQ_LUT, scale_bf16
+
+TILE = 512
+
+
+class Fifo:
+    def __init__(self, depth):
+        self.depth, self.items, self._enq, self._deq = depth, [], None, False
+
+    @property
+    def not_full(self):
+        return len(self.items) < self.depth
+
+    @property
+    def not_empty(self):
+        return len(self.items) > 0
+
+    @property
+    def first(self):
+        return self.items[0]
+
+    def enq(self, x):
+        assert self.not_full and self._enq is None
+        self._enq = (x,)
+
+    def deq(self):
+        assert self.not_empty and not self._deq
+        self._deq = True
+
+    def commit(self):
+        if self._deq:
+            self.items.pop(0)
+        if self._enq is not None:
+            self.items.append(self._enq[0])
+        self._enq, self._deq = None, False
+
+
+@dataclass
+class Counters:
+    total: int = 0
+    busy: int = 0
+    bubble: int = 0
+    in_empty: int = 0
+    out_full: int = 0
+
+
+class Decompressor:
+    def __init__(self, W, L, in_depth=2):
+        assert W in (8, 16, 32) and L in (4, 8, 16, 32) and L <= W
+        self.W, self.L = W, L
+        self.NZW = max(1, L // 8)                 # 32-bit nz words ingested / cycle
+        self.CPW, self.NCH = 32 // W, TILE // W
+        self.bmQ, self.scQ, self.nzQ = Fifo(in_depth), Fifo(in_depth), Fifo(in_depth)
+        self.expQ, self.sclQ, self.outQ = Fifo(2), Fifo(2), Fifo(1)
+        self.nzBuf = self.nzCnt = 0
+        self.sub = self.row = self.done = self.phase = 0
+        self.sd = [0] * W
+        self.tilesTodo = self.tilesDone = 0
+        self.wrChunk, self.asm = 0, [None] * self.NCH
+        self.c = Counters()
+
+    # ---- rule: aligner + dequantise ---------------------------------------
+    def rl_front(self):
+        W, L, c = self.W, self.L, self.c
+        buf, cnt = self.nzBuf, self.nzCnt
+        if self.tilesDone < self.tilesTodo:
+            hdr = self.bmQ.not_empty and self.scQ.not_empty
+            mask = (self.bmQ.first >> (self.sub * W)) & ((1 << W) - 1) if hdr else 0
+            k = bin(mask).count("1")
+            rem = k - self.done
+            last = rem <= L
+            take = rem if last else L
+            end_word = self.sub == self.CPW - 1
+            tile_end = last and end_word and self.row == 15
+            pad = (-(self.phase + take)) & 7 if tile_end else 0
+            shift = take + pad
+            if hdr and cnt >= shift:
+                if (not last) or self.expQ.not_full:
+                    sd = list(self.sd)
+                    for i in range(L):
+                        if i < take:
+                            sd[self.done + i] = DEQ_LUT[(buf >> (4 * i)) & 0xF]
+                    buf >>= 4 * shift
+                    cnt -= shift
+                    c.busy += 1
+                    if last:
+                        self.expQ.enq((mask, sd, self.scQ.first))
+                        self.done = 0
+                        if end_word:
+                            self.bmQ.deq(); self.scQ.deq()
+                            self.sub = 0
+                            if self.row == 15:
+                                self.row = 0; self.tilesDone += 1
+                            else:
+                                self.row += 1
+                        else:
+                            self.sub += 1
+                    else:
+                        self.done += L
+                        self.sd = sd
+                        c.bubble += 1
+                    self.phase = 0 if tile_end else (self.phase + take) & 7
+                else:
+                    c.out_full += 1
+            else:
+                c.in_empty += 1
+        if self.nzQ.not_empty and cnt <= L + 8:
+            data, n = self.nzQ.first
+            buf |= data << (4 * cnt)
+            cnt += 8 * n
+            self.nzQ.deq()
+        self.nzBuf, self.nzCnt = buf, cnt
+
+    # ---- rule: prefix popcount + crossbar ---------------------------------
+    def rl_expand(self):
+        if self.expQ.not_empty and self.sclQ.not_full:
+            mask, sd, e = self.expQ.first
+            self.expQ.deq()
+            dd, idx = [0] * self.W, 0
+            for j in range(self.W):
+                if (mask >> j) & 1:
+                    dd[j] = sd[idx]; idx += 1
+            self.sclQ.enq((dd, e))
+
+    # ---- rule: scale + tile assembly --------------------------------------
+    def rl_scale(self):
+        lastc = self.wrChunk == self.NCH - 1
+        if self.sclQ.not_empty and ((not lastc) or self.outQ.not_full):
+            dd, e = self.sclQ.first
+            self.sclQ.deq()
+            o = [scale_bf16(x, e) for x in dd]
+            if lastc:
+                t = list(self.asm); t[self.wrChunk] = o
+                self.outQ.enq([v for ch in t for v in ch])
+                self.wrChunk = 0
+            else:
+                self.asm[self.wrChunk] = o
+                self.wrChunk += 1
+
+    def step(self):
+        self.rl_front(); self.rl_expand(); self.rl_scale()
+
+    def commit(self):
+        for q in (self.bmQ, self.scQ, self.nzQ, self.expQ, self.sclQ, self.outQ):
+            q.commit()
+
+
+def run(W, L, bitmap, nz, scales, n_tiles, B_bits=512, T=16, latency=0,
+        in_depth=2, max_cycles=None):
+    """Testbench twin. bitmap/scales: 16 entries per tile; nz: word stream.
+    Returns (list of 512-entry tiles, Counters)."""
+    dut = Decompressor(W, L, in_depth)
+    dut.tilesTodo = n_tiles
+    bm_p = sc_p = nz_p = 0
+    credit, cap = 0, max(B_bits, 72)
+    busy_cnt, tiles, cyc = 0, [], 0
+    max_cycles = max_cycles or (20000 + n_tiles * 100000)
+    while len(tiles) < n_tiles:
+        # feeder (memory model): B bits of credit per cycle, no banking beyond cap
+        if cyc >= latency:
+            credit = min(credit + B_bits, cap)
+            if bm_p < 16 * n_tiles and dut.bmQ.not_full and credit >= 32:
+                dut.bmQ.enq(bitmap[bm_p]); bm_p += 1; credit -= 32
+            if sc_p < 16 * n_tiles and dut.scQ.not_full and credit >= 8:
+                dut.scQ.enq(scales[sc_p]); sc_p += 1; credit -= 8
+            if nz_p < len(nz) and dut.nzQ.not_full and credit >= 32:
+                n = min(dut.NZW, len(nz) - nz_p, credit // 32)
+                data = sum(nz[nz_p + i] << (32 * i) for i in range(n))
+                dut.nzQ.enq((data, n)); nz_p += n; credit -= 32 * n
+        # consumer (TMUL stand-in): accept one tile, then busy for T cycles
+        if busy_cnt:
+            busy_cnt -= 1
+        elif dut.outQ.not_empty:
+            tiles.append(dut.outQ.first); dut.outQ.deq(); busy_cnt = T - 1 if T else 0
+        dut.step()
+        dut.commit()
+        cyc += 1
+        if cyc > max_cycles:
+            raise RuntimeError("cycle model timeout (deadlock?)")
+    dut.c.total = cyc
+    return tiles, dut.c

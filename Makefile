@@ -1,0 +1,75 @@
+# DECA-style decompressor: build, simulate, synthesise.
+#   make test                    Python golden + cycle-model tests (no Bluespec needed)
+#   make sim W=32 L=8            build the Bluesim binary for one design point
+#   make smoke                   bit-exact gate on the cycle model
+#   make smoke1 W=8 L=8 BACKEND=both   one design point, Bluesim vs. twin
+#   make smoke BACKEND=both      all nine points (run `make sims` first)
+#   make sims / make e1 e2       all core design points / experiments
+#   make verilog W=32 L=8        Verilog for synthesis
+#   make synth-all plots         Yosys sweep, then the four plots
+W       ?= 32
+L       ?= 8
+DEPTH   ?= 2
+BACKEND ?= cyclesim
+TILES   ?= 32
+JOBS    ?= 3        # parallel Yosys runs in synth-all (~2 GB RAM each)
+
+B        = build/W$(W)_L$(L)_D$(DEPTH)
+BSC      = bsc
+BSC_RTS  = +RTS -K512M -RTS   # more Haskell stack for bsc's elaborator at large W/L
+BSCFLAGS = -aggressive-conditions -check-assert -show-schedule \
+           -steps-warn-interval 1000000 -steps-max-intervals 20 \
+           -D DECA_W=$(W) -D DECA_L=$(L) -D DECA_FIFO_DEPTH=$(DEPTH) \
+           -p bsv:+ -bdir $(B) -info-dir $(B)
+PY       = PYTHONPATH=python python3
+CORE     = 8:4 8:8 16:4 16:8 32:4 32:8
+EXTRA    = 16:16 32:16 32:32
+SRC      = $(wildcard bsv/*.bsv)
+
+.PHONY: test sim sims verilog synth synth-all synth-merge smoke smoke1 e1 e2 e6 plots clean
+test:
+	$(PY) -m pytest -q tests
+
+sim: $(B)/simTb
+$(B)/simTb: $(SRC)
+	mkdir -p $(B)
+	$(BSC) $(BSC_RTS) -sim $(BSCFLAGS) -simdir $(B) -g mkTb -u bsv/Tb.bsv
+	$(BSC) -sim -bdir $(B) -simdir $(B) -e mkTb -o $(B)/simTb
+
+verilog: $(B)/verilog/mkDecompressor.v
+$(B)/verilog/mkDecompressor.v: $(SRC)
+	mkdir -p $(B)/verilog
+	$(BSC) $(BSC_RTS) -verilog $(BSCFLAGS) -vdir $(B)/verilog -g mkDecompressor -u bsv/Decompressor.bsv
+
+synth: verilog
+	synth/run_synth.sh $(W) $(L) $(DEPTH)
+	$(MAKE) --no-print-directory synth-merge
+
+sims:
+	@for p in $(CORE) $(EXTRA); do $(MAKE) --no-print-directory sim W=$${p%%:*} L=$${p##*:} || exit 1; done
+# Verilog for all points first (bsc, sequential), then Yosys JOBS at a time.
+synth-all:
+	@for p in $(CORE) $(EXTRA); do $(MAKE) --no-print-directory verilog W=$${p%%:*} L=$${p##*:} || exit 1; done
+	printf '%s\n' $(CORE) $(EXTRA) | xargs -P $(JOBS) -I{} sh -c \
+	  'p={}; synth/run_synth.sh $${p%%:*} $${p##*:} $(DEPTH)'
+	$(MAKE) --no-print-directory synth-merge
+	@python3 -c "import csv; r=list(csv.reader(open('results/synth.csv'))); w=[max(len(x[i]) for x in r) for i in range(len(r[0]))]; print(); [print('  '.join(c.ljust(n) for c,n in zip(x,w))) for x in r]"
+synth-merge:
+	@mkdir -p results
+	@python3 -c "import csv,glob,sys; f=sorted(glob.glob('build/*/synth/rows.csv'), key=lambda p: [int(x[1:]) for x in p.split('/')[1].split('_')[:2]]); r=[x for p in f for x in csv.DictReader(open(p))]; w=csv.DictWriter(open('results/synth.csv','w',newline=''), r[0].keys()) if r else sys.exit('no synth rows yet'); w.writeheader(); w.writerows(r); print('results/synth.csv:', len(f), 'design points')"
+
+smoke:
+	$(PY) -m deca.sweep smoke --backend $(BACKEND) --all
+smoke1:
+	$(PY) -m deca.sweep smoke --backend $(BACKEND) --only $(W):$(L)
+e1:
+	$(PY) -m deca.sweep e1 --backend $(BACKEND) --tiles 256 --all
+e2:
+	$(PY) -m deca.sweep e2 --backend $(BACKEND) --tiles 256 --all --weights $(wildcard results/tiles_*.npz)
+e6:
+	$(PY) -m deca.sweep e6 --backend $(BACKEND) --tiles 16
+plots:
+	$(PY) -m deca.plots
+
+clean:
+	rm -rf build vectors/*

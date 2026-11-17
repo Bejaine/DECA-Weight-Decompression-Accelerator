@@ -1,0 +1,34 @@
+# --- build outputs (bsc, Bluesim, Yosys) ---
+build/
+*.bo
+*.ba
+*.cxx
+*.o
+*.so
+*.sched
+simTb
+*.vcd
+*.fst
+
+# --- generated test vectors (rebuilt by the sweep scripts) ---
+vectors/
+
+# --- results: keep CSVs and plots, drop large regenerable tile dumps ---
+results/*.npz
+results/*.log
+
+# --- Python ---
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ipynb_checkpoints/
+
+# --- editors / desktop (KDE writes .directory, Kate writes swap files) ---
+.directory
+*.kate-swp
+*.swp
+*~
+.vscode/
+.idea/
+.DS_Store
