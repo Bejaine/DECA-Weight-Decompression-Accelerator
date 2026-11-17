@@ -11,7 +11,7 @@ bubble model, and the sweep / synthesis / plot scripts for E1, E2, E4, E6.
 |---|---|
 | Python golden model, analytical model, cycle twin | tested: `make test` (30 tests), `make smoke` |
 | Sweeps, plots, Yosys flow, stat parser | tested (Yosys 0.33, on stand-in Verilog) |
-| Bluespec (`bsv/*.bsv`) | compiles with bsc 2026.01; Bluesim bit-exact and counter-exact vs. the twin at W8L4, W8L8, W16L4, W16L8 (17 Nov) |
+| Bluespec (`bsv/*.bsv`) | compiles with bsc 2026.01; Bluesim bit-exact and counter-exact vs. the twin at all nine (W, L) points (17 Nov) |
 | `setup_fedora.sh native`, OPT-125M download | untested (package names / network) |
 
 The cycle twin (`python/deca/cyclesim.py`) mirrors `Decompressor.bsv` rule by
@@ -39,7 +39,7 @@ counts change between Yosys versions, so do the whole E4 sweep on one setup.
     make test                         # golden + cycle-model tests
     make sim W=32 L=8                 # one Bluesim binary  -> build/W32_L8_D2/simTb
     make sims                         # all nine (W, L) points
-    make smoke BACKEND=both           # the 23 Nov bit-exact gate
+    make smoke BACKEND=both           # the Nov bit-exact gate
     make e1 BACKEND=bluesim           # E1 -> results/results.csv
     PYTHONPATH=python python -m deca.real_weights --layer 5 --proj fc1 --density 0.5 0.3
     make e2 BACKEND=bluesim           # E2 on results/tiles_*.npz (clustered proxy if none)
