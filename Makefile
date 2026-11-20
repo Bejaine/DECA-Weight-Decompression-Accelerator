@@ -13,6 +13,8 @@ DEPTH   ?= 2
 BACKEND ?= cyclesim
 TILES   ?= 32
 JOBS    ?= 3        # parallel Yosys runs in synth-all (~2 GB RAM each)
+# Where synth-merge writes; use e.g. results/yosys-0.68/synth.csv for another Yosys.
+SYNTH_CSV ?= results/synth.csv # so a sweep can write somewhere other than results/synth.csv
 
 B        = build/W$(W)_L$(L)_D$(DEPTH)
 BSC      = bsc
@@ -53,10 +55,10 @@ synth-all:
 	printf '%s\n' $(CORE) $(EXTRA) | xargs -P $(JOBS) -I{} sh -c \
 	  'p={}; synth/run_synth.sh $${p%%:*} $${p##*:} $(DEPTH)'
 	$(MAKE) --no-print-directory synth-merge
-	@python3 -c "import csv; r=list(csv.reader(open('results/synth.csv'))); w=[max(len(x[i]) for x in r) for i in range(len(r[0]))]; print(); [print('  '.join(c.ljust(n) for c,n in zip(x,w))) for x in r]"
+	@python3 -c "import csv; r=list(csv.reader(open('$(SYNTH_CSV)'))); w=[max(len(x[i]) for x in r) for i in range(len(r[0]))]; print(); [print('  '.join(c.ljust(n) for c,n in zip(x,w))) for x in r]"
 synth-merge:
-	@mkdir -p results
-	@python3 -c "import csv,glob,sys; f=sorted(glob.glob('build/*/synth/rows.csv'), key=lambda p: [int(x[1:]) for x in p.split('/')[1].split('_')[:2]]); r=[x for p in f for x in csv.DictReader(open(p))]; w=csv.DictWriter(open('results/synth.csv','w',newline=''), r[0].keys()) if r else sys.exit('no synth rows yet'); w.writeheader(); w.writerows(r); print('results/synth.csv:', len(f), 'design points')"
+	@mkdir -p $(dir $(SYNTH_CSV))
+	@python3 -c "import csv,glob,sys; f=sorted(glob.glob('build/*/synth/rows.csv'), key=lambda p: [int(x[1:]) for x in p.split('/')[1].split('_')[:2]]); r=[x for p in f for x in csv.DictReader(open(p))]; w=csv.DictWriter(open('$(SYNTH_CSV)','w',newline=''), r[0].keys()) if r else sys.exit('no synth rows yet'); w.writeheader(); w.writerows(r); print('$(SYNTH_CSV):', len(f), 'design points')"
 
 smoke:
 	$(PY) -m deca.sweep smoke --backend $(BACKEND) --all

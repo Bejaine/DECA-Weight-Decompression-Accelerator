@@ -163,7 +163,16 @@ def plot4(syn, out, density=0.5, T=16):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--backend", default=None, help="only plot rows from this backend")
+    p.add_argument("--synth", default=None,
+                   help="synth CSV for plots 3-4 only (e.g. results/yosys-0.68/synth.csv); "
+                        "the plots go next to it and plots 1-2 are skipped")
     a = p.parse_args()
+    if a.synth:
+        syn = load(a.synth, key=("W", "L", "block"))
+        o = lambda n: os.path.join(os.path.dirname(os.path.abspath(a.synth)), n)
+        plot3(syn, o("plot3_e4_luts_by_block.png"))
+        plot4(syn, o("plot4_e4_throughput_vs_area.png"))
+        return
     rows = load(os.path.join(ROOT, "results", "results.csv"),
                 key=("exp", "backend", "W", "L", "B_bits", "T", "depth", "source", "d_nominal"))
     if a.backend:
