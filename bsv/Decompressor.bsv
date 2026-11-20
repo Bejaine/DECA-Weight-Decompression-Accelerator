@@ -3,6 +3,11 @@
 //   bitmap words ->+-----------+  ExpIn  +--------+  SclIn  +-------+  Tile
 //   scale bytes  ->| rl_front  |-------->| expand |-------->| scale |-------> consumer
 //   nz words     ->| align+deq |  expQ   | xbar   |  sclQ   | +asm  |  outQ
+//
+// Output buffering (DECA_NOUT, see DecaTypes.bsv): asm is the tile being
+// assembled; with NOut >= 2 finished tiles move to outQ (NOut-1 entries).
+// With NOut = 1 there is no outQ: asm is handed to the consumer in place and
+// fullQ marks it owned until tileDeq, so rl_scale waits for the release.
 //                  +-----------+         +--------+         +-------+
 //
 // rl_front handles one W-element chunk at a time. A chunk with K nonzeros
@@ -78,7 +83,9 @@ module mkDecompressor (Decompressor);
    CFFifo#(InDepth, NzIn)     nzQ  <- mkCFFifo;
    CFFifo#(2, ExpIn)          expQ <- mkCFFifo;
    CFFifo#(2, SclIn)          sclQ <- mkCFFifo;
-   CFFifo#(1, TileBits)       outQ <- mkCFFifo;   // + asm below = ping-pong pair
+   Bool single = (valueOf(NOut) == 1);
+   CFFifo#(OutQDepth, TileBits) outQ  <- (single ? mkNullCFFifo : mkCFFifo);   // + asm = NOut buffers
+   CFFifo#(1, Bool)             fullQ <- (single ? mkCFFifo : mkNullCFFifo);   // NOut = 1: asm owned by consumer
 
    // ---- front-end state ---------------------------------------------------
    Reg#(Bit#(NzBufBits)) nzBuf <- mkReg(0);   // aligner window, nibble 0 at LSB
@@ -100,12 +107,12 @@ module mkDecompressor (Decompressor);
    // ---- latency instrumentation -------------------------------------------
    // At most 3 tiles are between tIn and tDone (one assembling in the back
    // end, one in rl_front, the next one's first bitmap word in bmQ), so 4
-   // entries never fill. tDoneQ moves in lock-step with outQ.
+   // entries never fill. tDoneQ moves in lock-step with outQ (or fullQ).
    Reg#(Bit#(32))             now       <- mkReg(0);
    Reg#(Bit#(4))              bmWord    <- mkReg(0);   // bitmap words accepted, mod 16
    CFFifo#(4, Bit#(32))       tInQ      <- mkCFFifo;
    CFFifo#(4, Bit#(32))       tStartQ   <- mkCFFifo;
-   CFFifo#(1, Bit#(32))       tDoneQ    <- mkCFFifo;
+   CFFifo#(OutQDepth, Bit#(32)) tDoneQ  <- mkCFFifo;
    Reg#(Bit#(32))             lFrontSum <- mkReg(0);
    Reg#(Bit#(32))             lFrontMax <- mkReg(0);
    Reg#(Bit#(32))             lInSum    <- mkReg(0);
@@ -220,19 +227,27 @@ module mkDecompressor (Decompressor);
    // =======================================================================
    Bool lastChunk = (wrChunk == fromInteger(nch - 1));
 
-   rule rl_scale (sclQ.notEmpty && (!lastChunk || outQ.notFull));
+   Bool canWrite  = single ? fullQ.notFull : (!lastChunk || outQ.notFull);
+
+   rule rl_scale (sclQ.notEmpty && canWrite);
       SclIn x = sclQ.first;
       sclQ.deq;
       Chunk o = scaleChunk(x.dd, x.e);
       if (lastChunk) begin
-         Vector#(NChunks, Chunk) t = readVReg(asm);
          // In this branch wrChunk is always NChunks-1, so index statically.
          // (t[wrChunk] made bsc build an NChunks-way mux on all 8192 tile
          // bits, roughly 8k LUTs of pure overhead.)
-         t[nch - 1] = o;
-         // pack of the nested vector has the same layout as pack(concat(t))
-         // but is far cheaper for bsc to elaborate than a 512-element Vector.
-         outQ.enq(pack(t));
+         if (single) begin
+            asm[nch - 1] <= o;
+            fullQ.enq(True);
+         end
+         else begin
+            Vector#(NChunks, Chunk) t = readVReg(asm);
+            t[nch - 1] = o;
+            // pack of the nested vector has the same layout as pack(concat(t))
+            // but is far cheaper for bsc to elaborate than a 512-element Vector.
+            outQ.enq(pack(t));
+         end
          tDoneQ.enq(now);
          wrChunk <= 0;
 
@@ -279,10 +294,10 @@ module mkDecompressor (Decompressor);
       nzQ.enq(x);
    endmethod
 
-   method Bool   tileValid = outQ.notEmpty;
-   method TileBits tileFirst = outQ.first;
+   method Bool   tileValid = single ? fullQ.notEmpty : outQ.notEmpty;
+   method TileBits tileFirst = single ? pack(readVReg(asm)) : outQ.first;
    method Action tileDeq;
-      outQ.deq;
+      if (single) fullQ.deq; else outQ.deq;
       tDoneQ.deq;
       lOutSum <= lOutSum + (now - tDoneQ.first);
    endmethod
@@ -301,4 +316,4 @@ module mkDecompressor (Decompressor);
 
 endmodule
 
-endpackage
+endpackage// test git decoration
