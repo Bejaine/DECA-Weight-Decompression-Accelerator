@@ -60,13 +60,19 @@ class Counters:
 
 
 class Decompressor:
-    def __init__(self, W, L, in_depth=2):
+    def __init__(self, W, L, in_depth=2, nout=2):
         assert W in (8, 16, 32) and L in (4, 8, 16, 32) and L <= W
         self.W, self.L = W, L
         self.NZW = max(1, L // 8)                 # 32-bit nz words ingested / cycle
         self.CPW, self.NCH = 32 // W, TILE // W
         self.bmQ, self.scQ, self.nzQ = Fifo(in_depth), Fifo(in_depth), Fifo(in_depth)
-        self.expQ, self.sclQ, self.outQ = Fifo(2), Fifo(2), Fifo(1)
+        # Output buffering (DECA_NOUT): asm + outQ of nout-1 tiles; with
+        # nout == 1 asm itself is handed over and fullQ marks it owned.
+        assert nout >= 1
+        self.single = nout == 1
+        self.expQ, self.sclQ = Fifo(2), Fifo(2)
+        self.outQ = Fifo(max(1, nout - 1))
+        self.fullQ = Fifo(1)
         self.nzBuf = self.nzCnt = 0
         self.sub = self.row = self.done = self.phase = 0
         self.sd = [0] * W
@@ -75,7 +81,7 @@ class Decompressor:
         self.c = Counters()
         # latency instrumentation: free-running cycle count + timestamp FIFOs
         self.now, self.bmWord, self.firstSeen = 0, 0, False
-        self.tInQ, self.tStartQ, self.tDoneQ = Fifo(4), Fifo(4), Fifo(1)
+        self.tInQ, self.tStartQ, self.tDoneQ = Fifo(4), Fifo(4), Fifo(max(1, nout - 1))
 
     # ---- interface methods that carry instrumentation ----------------------
     def put_bitmap(self, x):
@@ -84,9 +90,17 @@ class Decompressor:
             self.tInQ.enq(self.now)
         self.bmWord = (self.bmWord + 1) & 15
 
+    @property
+    def tile_valid(self):
+        return self.fullQ.not_empty if self.single else self.outQ.not_empty
+
+    @property
+    def tile_first(self):
+        return [v for ch in self.asm for v in ch] if self.single else self.outQ.first
+
     def tile_deq(self):
-        tile = self.outQ.first
-        self.outQ.deq()
+        tile = self.tile_first
+        (self.fullQ if self.single else self.outQ).deq()
         self.tDoneQ.deq()
         self.c.lat_out_sum += self.now - self.tDoneQ.first
         return tile
@@ -159,13 +173,18 @@ class Decompressor:
     # ---- rule: scale + tile assembly --------------------------------------
     def rl_scale(self):
         lastc = self.wrChunk == self.NCH - 1
-        if self.sclQ.not_empty and ((not lastc) or self.outQ.not_full):
+        can_write = self.fullQ.not_full if self.single else ((not lastc) or self.outQ.not_full)
+        if self.sclQ.not_empty and can_write:
             dd, e = self.sclQ.first
             self.sclQ.deq()
             o = [scale_bf16(x, e) for x in dd]
             if lastc:
-                t = list(self.asm); t[self.wrChunk] = o
-                self.outQ.enq([v for ch in t for v in ch])
+                if self.single:
+                    self.asm[self.wrChunk] = o
+                    self.fullQ.enq(True)
+                else:
+                    t = list(self.asm); t[self.wrChunk] = o
+                    self.outQ.enq([v for ch in t for v in ch])
                 self.tDoneQ.enq(self.now)
                 self.wrChunk = 0
                 c = self.c
@@ -185,23 +204,25 @@ class Decompressor:
         self.rl_front(); self.rl_expand(); self.rl_scale()
 
     def commit(self):
-        for q in (self.bmQ, self.scQ, self.nzQ, self.expQ, self.sclQ, self.outQ,
+        for q in (self.bmQ, self.scQ, self.nzQ, self.expQ, self.sclQ, self.outQ, self.fullQ,
                   self.tInQ, self.tStartQ, self.tDoneQ):
             q.commit()
         self.now += 1
 
 
 def run(W, L, bitmap, nz, scales, n_tiles, B_bits=512, T=16, latency=0,
-        in_depth=2, max_cycles=None):
+        in_depth=2, max_cycles=None, nout=2, R=0):
     """Testbench twin. bitmap/scales: 16 entries per tile; nz: word stream.
+    R = cycles the consumer holds the output buffer after accepting a tile.
     Returns (list of 512-entry tiles, Counters)."""
-    dut = Decompressor(W, L, in_depth)
+    dut = Decompressor(W, L, in_depth, nout)
     dut.tilesTodo = n_tiles
     bm_p = sc_p = nz_p = 0
     credit, cap = 0, max(B_bits, 72)
     busy_cnt, tiles, cyc = 0, [], 0
+    holding, hold_cnt, all_in, total = False, 0, False, None
     max_cycles = max_cycles or (20000 + n_tiles * 100000)
-    while len(tiles) < n_tiles:
+    while not all_in or holding:
         # feeder (memory model): B bits of credit per cycle, no banking beyond cap
         if cyc >= latency:
             credit = min(credit + B_bits, cap)
@@ -213,15 +234,30 @@ def run(W, L, bitmap, nz, scales, n_tiles, B_bits=512, T=16, latency=0,
                 n = min(dut.NZW, len(nz) - nz_p, credit // 32)
                 data = sum(nz[nz_p + i] << (32 * i) for i in range(n))
                 dut.nzQ.enq((data, n)); nz_p += n; credit -= 32 * n
-        # consumer (TMUL stand-in): accept one tile, then busy for T cycles
+        # consumer (TMUL stand-in): accept one tile, then busy for T cycles;
+        # release the output buffer R cycles after accepting (at once if R=0)
+        release = holding and hold_cnt == 0
+        accept = busy_cnt == 0 and not all_in and not holding and dut.tile_valid
+        if accept:
+            tiles.append(dut.tile_first)
+        if release or (accept and R == 0):
+            dut.tile_deq()
+        if release:
+            holding = False
+        elif holding:
+            hold_cnt -= 1
         if busy_cnt:
             busy_cnt -= 1
-        elif dut.outQ.not_empty:
-            tiles.append(dut.tile_deq()); busy_cnt = T - 1 if T else 0
+        elif accept:
+            if R:
+                holding, hold_cnt = True, R - 1
+            busy_cnt = T - 1 if T else 0
+            if len(tiles) == n_tiles:
+                all_in, total = True, cyc + 1
         dut.step()
         dut.commit()
         cyc += 1
         if cyc > max_cycles:
             raise RuntimeError("cycle model timeout (deadlock?)")
-    dut.c.total = cyc
+    dut.c.total = total
     return tiles, dut.c

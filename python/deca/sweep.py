@@ -3,10 +3,11 @@
   smoke   bit-exact gate: edge tiles + random tiles, every (W, L)
   e1      measured vs. binomial model, uniform synthetic tiles
   e2      real (or clustered-proxy) sparsity vs. matched uniform tiles
-  e6      memory / matrix / buffering sweep with stall breakdown
+  e6      output buffering: NOUT x consumer period T x hold time R x density
+  e6in    input side: memory bandwidth x input FIFO depth (cyclesim sweeps depth)
 
 --backend cyclesim  Python cycle twin (works today, no Bluespec needed)
---backend bluesim   the real RTL: needs `make sim W=.. L=..` binaries
+--backend bluesim   the real RTL: needs `make sim W=.. L=.. [NOUT=..]` binaries
 --backend both      runs both and fails loudly if any counter differs
 """
 import argparse, csv, os, subprocess, sys
@@ -20,32 +21,33 @@ FIELDS = ["exp", "backend", "W", "L", "B_bits", "T", "depth", "source", "d_nomin
           "d_actual", "dispersion", "ntiles", "total", "busy", "bubble", "in_empty",
           "out_full", "cyc_per_tile", "model_binomial", "model_betabinom", "model_exact", "bit_exact",
           "lat_front_avg", "lat_front_max", "lat_in_avg", "lat_in_max", "lat_out_avg", "lat_first",
-          "model_lat_front"]
+          "model_lat_front", "nout", "R"]
 COUNTERS = ("total", "busy", "bubble", "in_empty", "out_full", "lat_front_sum", "lat_front_max", "lat_in_sum", "lat_in_max", "lat_out_sum", "lat_first")
 
 
-def sim_binary(W, L, depth):
-    return os.path.join(ROOT, "build", f"W{W}_L{L}_D{depth}", "simTb")
+def sim_binary(W, L, depth, nout=2):
+    suffix = "" if nout == 2 else f"_O{nout}"      # matches the Makefile's build dir
+    return os.path.join(ROOT, "build", f"W{W}_L{L}_D{depth}{suffix}", "simTb")
 
 
-def run_backend(backend, W, L, s, B_bits, T, depth, latency=0, tag="run"):
+def run_backend(backend, W, L, s, B_bits, T, depth, latency=0, tag="run", nout=2, R=0):
     """Returns (bit_exact, counters dict)."""
     if backend == "both":
-        ok1, c1 = run_backend("cyclesim", W, L, s, B_bits, T, depth, latency, tag)
-        ok2, c2 = run_backend("bluesim", W, L, s, B_bits, T, depth, latency, tag)
+        ok1, c1 = run_backend("cyclesim", W, L, s, B_bits, T, depth, latency, tag, nout, R)
+        ok2, c2 = run_backend("bluesim", W, L, s, B_bits, T, depth, latency, tag, nout, R)
         if c1 != c2:
-            sys.exit(f"COUNTER MISMATCH W={W} L={L} {tag}\n  cyclesim {c1}\n  bluesim  {c2}")
+            sys.exit(f"COUNTER MISMATCH W={W} L={L} NOUT={nout} R={R} {tag}\n  cyclesim {c1}\n  bluesim  {c2}")
         return ok1 and ok2, c2
     if backend == "cyclesim":
         tiles, c = cyclesim.run(W, L, s["bitmap"], s["nz"], s["scale"], s["n"],
-                                B_bits=B_bits, T=T, latency=latency, in_depth=depth)
+                                B_bits=B_bits, T=T, latency=latency, in_depth=depth, nout=nout, R=R)
         cnt = {k: getattr(c, k) for k in COUNTERS}
     else:
-        exe = sim_binary(W, L, depth)
+        exe = sim_binary(W, L, depth, nout)
         if not os.path.exists(exe):
-            sys.exit(f"missing {exe}\n  build it:  make sim W={W} L={L} DEPTH={depth}")
-        d = os.path.join(ROOT, "vectors", f"{tag}_W{W}_L{L}")
-        vectors.write_run(d, s, B_bits=B_bits, T=T, latency=latency)
+            sys.exit(f"missing {exe}\n  build it:  make sim W={W} L={L} DEPTH={depth} NOUT={nout}")
+        d = os.path.join(ROOT, "vectors", f"{tag}_W{W}_L{L}_O{nout}")
+        vectors.write_run(d, s, B_bits=B_bits, T=T, latency=latency, R=R)
         p = subprocess.run([exe], cwd=d, capture_output=True, text=True)
         open(os.path.join(d, "sim.log"), "w").write(p.stdout + p.stderr)
         tiles, row = vectors.parse_sim_output(p.stdout)
@@ -58,7 +60,7 @@ def run_backend(backend, W, L, s, B_bits, T, depth, latency=0, tag="run"):
     return not errs, cnt
 
 
-def record(rows, exp, backend, W, L, B_bits, T, depth, source, d_nom, s, ok, cnt):
+def record(rows, exp, backend, W, L, B_bits, T, depth, source, d_nom, s, ok, cnt, nout=2, R=0):
     bits = np.concatenate(s["bits"])
     d_act = float(bits.mean())
     n = s["n"]
@@ -71,6 +73,7 @@ def record(rows, exp, backend, W, L, B_bits, T, depth, source, d_nom, s, ok, cnt
         lat_in_avg=round(cnt["lat_in_sum"] / n, 4), lat_in_max=cnt["lat_in_max"],
         lat_out_avg=round(cnt["lat_out_sum"] / n, 4), lat_first=cnt["lat_first"],
         model_lat_front=round(sum(model.tile_latency_front(b, W, L) for b in s["bits"]) / n, 4),
+        nout=nout, R=R,
         cyc_per_tile=round(cnt["total"] / n, 4),
         model_binomial=round(model.binomial_cycles_per_tile(W, L, d_act), 4),
         model_betabinom=round(model.betabinom_cycles_per_tile(W, L, d_act, model.dispersion_index(bits, W)), 4),
@@ -111,11 +114,12 @@ def cmd_smoke(a):
     s = vectors.build_stream(edge + rnd)
     for W, L in pick_configs(a):
         res = []
-        for B, T, lat in ((4096, 0, 0), (512, 16, 0), (12, 16, 7), (64, 40, 0)):
-            ok, cnt = run_backend(a.backend, W, L, s, B, T, a.depth, lat, tag="smoke")
+        for B, T, lat, R in ((4096, 0, 0, 0), (512, 16, 0, 0), (12, 16, 7, 0), (64, 40, 0, 0),
+                             (4096, 24, 0, 24)):
+            ok, cnt = run_backend(a.backend, W, L, s, B, T, a.depth, lat, tag="smoke", nout=a.nout, R=R)
             res.append(ok)
         bad += not all(res)
-        print(f"W={W:2d} L={L:2d}  {'PASS' if all(res) else 'FAIL'}  ({s['n']} tiles x 4 memory/consumer settings)")
+        print(f"W={W:2d} L={L:2d} NOUT={a.nout}  {'PASS' if all(res) else 'FAIL'}  ({s['n']} tiles x 5 memory/consumer settings)")
     print("SMOKE", "FAILED" if bad else "PASSED: bit-exact on every configuration")
     sys.exit(1 if bad else 0)
 
@@ -173,7 +177,36 @@ def cmd_e2(a):
     save(rows, a.out)
 
 
+E6_POINTS = ((32, 32), (32, 8), (16, 16))
+E6_NOUT = (1, 2, 3)
+
+
 def cmd_e6(a):
+    """Output buffering. Memory is not a limit (B = 4096 bits/cycle), so the
+    tile period is set by decompression vs. the consumer. For each consumer
+    period T, R = 0 (copies the tile out at once) and R = T (reads it in
+    place, holding the buffer for its whole operation)."""
+    rows = []
+    for W, L in E6_POINTS:
+        for d in (0.3, 0.7):
+            rng = np.random.default_rng(int(d * 10) + W + 100 * L)
+            s = vectors.build_stream([fmt.random_tile(rng, d) for _ in range(a.tiles)])
+            for T in (16, 32, 64):
+                for R in (0, T):
+                    for nout in E6_NOUT:
+                        ok, cnt = run_backend(a.backend, W, L, s, 4096, T, a.depth, tag="e6",
+                                              nout=nout, R=R)
+                        record(rows, "E6", a.backend, W, L, 4096, T, a.depth, "uniform", d, s, ok, cnt,
+                               nout=nout, R=R)
+                    r = rows[-3:]
+                    print(f"W={W:2d} L={L:2d} d={d} T={T:2d} R={R:2d} | cyc/tile "
+                          + "  ".join(f"N{x['nout']}={x['cyc_per_tile']:6.2f}" for x in r)
+                          + " | lat_in avg " + "  ".join(f"N{x['nout']}={x['lat_in_avg']:6.1f}" for x in r)
+                          + f" | bit-exact={all(x['bit_exact'] for x in r)}")
+    save(rows, a.out)
+
+
+def cmd_e6in(a):
     rows = []
     for W, L in ((32, 8), (32, 32), (16, 8)):
         for d in (0.3, 0.7, 1.0):
@@ -182,22 +215,23 @@ def cmd_e6(a):
             for B_bytes in (1, 2, 4, 8, 16):
                 for depth in ((2, 4, 8) if a.backend == "cyclesim" else (a.depth,)):
                     ok, cnt = run_backend(a.backend, W, L, s, 8 * B_bytes, 16, depth, tag="e6")
-                    record(rows, "E6", a.backend, W, L, 8 * B_bytes, 16, depth, "uniform", d, s, ok, cnt)
+                    record(rows, "E6in", a.backend, W, L, 8 * B_bytes, 16, depth, "uniform", d, s, ok, cnt)
     save(rows, a.out)
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("cmd", choices=["smoke", "e1", "e2", "e6"])
+    p.add_argument("cmd", choices=["smoke", "e1", "e2", "e6", "e6in"])
     p.add_argument("--backend", default="cyclesim", choices=["cyclesim", "bluesim", "both"])
     p.add_argument("--tiles", type=int, default=32, help="tiles per run (max 256)")
     p.add_argument("--depth", type=int, default=2, help="input FIFO depth")
+    p.add_argument("--nout", type=int, default=2, help="output tile buffers of the Bluesim binary (smoke)")
     p.add_argument("--all", action="store_true", help="include the L=16/32 points")
     p.add_argument("--only", metavar="W:L", help="run a single design point, e.g. 8:8")
     p.add_argument("--weights", nargs="*", help="npz files from real_weights.py (e2)")
     p.add_argument("--out", default=os.path.join(ROOT, "results", "results.csv"))
     a = p.parse_args()
-    {"smoke": cmd_smoke, "e1": cmd_e1, "e2": cmd_e2, "e6": cmd_e6}[a.cmd](a)
+    {"smoke": cmd_smoke, "e1": cmd_e1, "e2": cmd_e2, "e6": cmd_e6, "e6in": cmd_e6in}[a.cmd](a)
 
 
 if __name__ == "__main__":
