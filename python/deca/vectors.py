@@ -63,7 +63,8 @@ def parse_sim_output(text):
             raise RuntimeError("Bluesim watchdog fired: " + line)
     out = [np.array([x for r in range(16) for x in tiles[t][r]], dtype=np.uint16)
            for t in sorted(tiles)]
-    keys = ["W", "L", "B_bits", "T", "ntiles", "total", "busy", "bubble", "in_empty", "out_full"]
+    keys = ["W", "L", "B_bits", "T", "ntiles", "total", "busy", "bubble", "in_empty", "out_full",
+            "lat_front_sum", "lat_front_max", "lat_in_sum", "lat_in_max", "lat_out_sum", "lat_first"]
     return out, (dict(zip(keys, map(int, csv))) if csv else None)
 
 

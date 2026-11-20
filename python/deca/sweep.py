@@ -18,7 +18,10 @@ CONFIGS = [(W, L) for W in (8, 16, 32) for L in (4, 8, 16, 32) if L <= W]
 CORE = [(W, L) for W in (8, 16, 32) for L in (4, 8) if L <= W]
 FIELDS = ["exp", "backend", "W", "L", "B_bits", "T", "depth", "source", "d_nominal",
           "d_actual", "dispersion", "ntiles", "total", "busy", "bubble", "in_empty",
-          "out_full", "cyc_per_tile", "model_binomial", "model_betabinom", "model_exact", "bit_exact"]
+          "out_full", "cyc_per_tile", "model_binomial", "model_betabinom", "model_exact", "bit_exact",
+          "lat_front_avg", "lat_front_max", "lat_in_avg", "lat_in_max", "lat_out_avg", "lat_first",
+          "model_lat_front"]
+COUNTERS = ("total", "busy", "bubble", "in_empty", "out_full", "lat_front_sum", "lat_front_max", "lat_in_sum", "lat_in_max", "lat_out_sum", "lat_first")
 
 
 def sim_binary(W, L, depth):
@@ -36,8 +39,7 @@ def run_backend(backend, W, L, s, B_bits, T, depth, latency=0, tag="run"):
     if backend == "cyclesim":
         tiles, c = cyclesim.run(W, L, s["bitmap"], s["nz"], s["scale"], s["n"],
                                 B_bits=B_bits, T=T, latency=latency, in_depth=depth)
-        cnt = dict(total=c.total, busy=c.busy, bubble=c.bubble,
-                   in_empty=c.in_empty, out_full=c.out_full)
+        cnt = {k: getattr(c, k) for k in COUNTERS}
     else:
         exe = sim_binary(W, L, depth)
         if not os.path.exists(exe):
@@ -49,7 +51,7 @@ def run_backend(backend, W, L, s, B_bits, T, depth, latency=0, tag="run"):
         tiles, row = vectors.parse_sim_output(p.stdout)
         if row is None:
             sys.exit(f"no CSV line from Bluesim, see {d}/sim.log")
-        cnt = {k: row[k] for k in ("total", "busy", "bubble", "in_empty", "out_full")}
+        cnt = {k: row[k] for k in COUNTERS}
     errs = vectors.compare(tiles, s["expected"])
     for e in errs[:5]:
         print(f"    MISMATCH W={W} L={L} {tag}: {e}")
@@ -63,7 +65,12 @@ def record(rows, exp, backend, W, L, B_bits, T, depth, source, d_nom, s, ok, cnt
     rows.append(dict(
         exp=exp, backend=backend, W=W, L=L, B_bits=B_bits, T=T, depth=depth, source=source,
         d_nominal=d_nom, d_actual=round(d_act, 5),
-        dispersion=round(model.dispersion_index(bits, W), 4), ntiles=n, **cnt,
+        dispersion=round(model.dispersion_index(bits, W), 4), ntiles=n,
+        **{k: cnt[k] for k in ("total", "busy", "bubble", "in_empty", "out_full")},
+        lat_front_avg=round(cnt["lat_front_sum"] / n, 4), lat_front_max=cnt["lat_front_max"],
+        lat_in_avg=round(cnt["lat_in_sum"] / n, 4), lat_in_max=cnt["lat_in_max"],
+        lat_out_avg=round(cnt["lat_out_sum"] / n, 4), lat_first=cnt["lat_first"],
+        model_lat_front=round(sum(model.tile_latency_front(b, W, L) for b in s["bits"]) / n, 4),
         cyc_per_tile=round(cnt["total"] / n, 4),
         model_binomial=round(model.binomial_cycles_per_tile(W, L, d_act), 4),
         model_betabinom=round(model.betabinom_cycles_per_tile(W, L, d_act, model.dispersion_index(bits, W)), 4),
