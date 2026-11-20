@@ -50,6 +50,13 @@ class Counters:
     bubble: int = 0
     in_empty: int = 0
     out_full: int = 0
+    # latency counters (definitions in the Decompressor.bsv header)
+    lat_front_sum: int = 0
+    lat_front_max: int = 0
+    lat_in_sum: int = 0
+    lat_in_max: int = 0
+    lat_out_sum: int = 0
+    lat_first: int = 0
 
 
 class Decompressor:
@@ -66,6 +73,23 @@ class Decompressor:
         self.tilesTodo = self.tilesDone = 0
         self.wrChunk, self.asm = 0, [None] * self.NCH
         self.c = Counters()
+        # latency instrumentation: free-running cycle count + timestamp FIFOs
+        self.now, self.bmWord, self.firstSeen = 0, 0, False
+        self.tInQ, self.tStartQ, self.tDoneQ = Fifo(4), Fifo(4), Fifo(1)
+
+    # ---- interface methods that carry instrumentation ----------------------
+    def put_bitmap(self, x):
+        self.bmQ.enq(x)
+        if self.bmWord == 0:
+            self.tInQ.enq(self.now)
+        self.bmWord = (self.bmWord + 1) & 15
+
+    def tile_deq(self):
+        tile = self.outQ.first
+        self.outQ.deq()
+        self.tDoneQ.deq()
+        self.c.lat_out_sum += self.now - self.tDoneQ.first
+        return tile
 
     # ---- rule: aligner + dequantise ---------------------------------------
     def rl_front(self):
@@ -91,6 +115,8 @@ class Decompressor:
                     buf >>= 4 * shift
                     cnt -= shift
                     c.busy += 1
+                    if self.row == 0 and self.sub == 0 and self.done == 0:
+                        self.tStartQ.enq(self.now)
                     if last:
                         self.expQ.enq((mask, sd, self.scQ.first))
                         self.done = 0
@@ -140,7 +166,17 @@ class Decompressor:
             if lastc:
                 t = list(self.asm); t[self.wrChunk] = o
                 self.outQ.enq([v for ch in t for v in ch])
+                self.tDoneQ.enq(self.now)
                 self.wrChunk = 0
+                c = self.c
+                lf = self.now - self.tStartQ.first
+                li = self.now - self.tInQ.first
+                self.tStartQ.deq(); self.tInQ.deq()
+                c.lat_front_sum += lf; c.lat_in_sum += li
+                c.lat_front_max = max(c.lat_front_max, lf)
+                c.lat_in_max = max(c.lat_in_max, li)
+                if not self.firstSeen:
+                    c.lat_first, self.firstSeen = li, True
             else:
                 self.asm[self.wrChunk] = o
                 self.wrChunk += 1
@@ -149,8 +185,10 @@ class Decompressor:
         self.rl_front(); self.rl_expand(); self.rl_scale()
 
     def commit(self):
-        for q in (self.bmQ, self.scQ, self.nzQ, self.expQ, self.sclQ, self.outQ):
+        for q in (self.bmQ, self.scQ, self.nzQ, self.expQ, self.sclQ, self.outQ,
+                  self.tInQ, self.tStartQ, self.tDoneQ):
             q.commit()
+        self.now += 1
 
 
 def run(W, L, bitmap, nz, scales, n_tiles, B_bits=512, T=16, latency=0,
@@ -168,7 +206,7 @@ def run(W, L, bitmap, nz, scales, n_tiles, B_bits=512, T=16, latency=0,
         if cyc >= latency:
             credit = min(credit + B_bits, cap)
             if bm_p < 16 * n_tiles and dut.bmQ.not_full and credit >= 32:
-                dut.bmQ.enq(bitmap[bm_p]); bm_p += 1; credit -= 32
+                dut.put_bitmap(bitmap[bm_p]); bm_p += 1; credit -= 32
             if sc_p < 16 * n_tiles and dut.scQ.not_full and credit >= 8:
                 dut.scQ.enq(scales[sc_p]); sc_p += 1; credit -= 8
             if nz_p < len(nz) and dut.nzQ.not_full and credit >= 32:
@@ -179,7 +217,7 @@ def run(W, L, bitmap, nz, scales, n_tiles, B_bits=512, T=16, latency=0,
         if busy_cnt:
             busy_cnt -= 1
         elif dut.outQ.not_empty:
-            tiles.append(dut.outQ.first); dut.outQ.deq(); busy_cnt = T - 1 if T else 0
+            tiles.append(dut.tile_deq()); busy_cnt = T - 1 if T else 0
         dut.step()
         dut.commit()
         cyc += 1

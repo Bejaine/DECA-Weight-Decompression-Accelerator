@@ -53,6 +53,18 @@ def exact_cycles_per_tile(bits: np.ndarray, W: int, L: int):
     return cyc, cyc - TILE // W
 
 
+# Pipeline depth after rl_front: a chunk finished in cycle c is in expQ at
+# c+1 (rl_expand), in sclQ at c+2 (rl_scale), which writes the tile out.
+BACKEND_STAGES = 2
+
+
+def tile_latency_front(bits: np.ndarray, W: int, L: int) -> int:
+    """Decompression latency of one tile (tDone - tStart) when nothing stalls:
+    the tile's rl_front cycles, minus the start cycle itself, plus the two
+    back-end stages. Stalls (memory, backpressure) only add to it."""
+    return exact_cycles_per_tile(bits, W, L)[0] - 1 + BACKEND_STAGES
+
+
 def dispersion_index(bits: np.ndarray, W: int) -> float:
     """Var(K)/Var_binomial(K) over the chunks of one or more tiles.
     1.0 = uniform; >1 = clustered (the thing RQ2 is really asking about)."""
