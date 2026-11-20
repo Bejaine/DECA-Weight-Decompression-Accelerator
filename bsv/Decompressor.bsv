@@ -16,6 +16,19 @@
 //   inEmpty  wanted bitmap/scale/nibbles that were not there (memory-bound)
 //   outFull  chunk finished but expQ was full (matrix/consumer-bound)
 //
+// Latency counters. Each tile gets three timestamps from a free-running cycle
+// counter:
+//   tIn     the tile's first bitmap word is accepted by putBitmap
+//   tStart  rl_front does the first cycle of work on the tile's first chunk
+//   tDone   rl_scale writes the finished tile into the output buffer (outQ);
+//           the consumer can take it from the next cycle on
+// and, when the consumer takes it, tDeq (tileDeq). Per tile we accumulate
+//   latFront = tDone - tStart   decompression latency (pipeline only)
+//   latIn    = tDone - tIn      input-to-output latency (adds input queueing)
+//   latOut   = tDeq  - tDone    time the finished tile waits for the consumer
+// as sums (divide by tiles for the mean) plus the max of latFront and latIn,
+// and latFirst = latIn of tile 0 (cold-start latency).
+//
 // python/deca/cyclesim.py is a line-by-line twin of this file. If the two
 // disagree on outputs OR on any counter, one of them has a bug.
 package Decompressor;
@@ -42,6 +55,13 @@ interface Decompressor;
    method Bit#(32) cntBubble;
    method Bit#(32) cntInEmpty;
    method Bit#(32) cntOutFull;
+   // latency counters (see header)
+   method Bit#(32) latFrontSum;
+   method Bit#(32) latFrontMax;
+   method Bit#(32) latInSum;
+   method Bit#(32) latInMax;
+   method Bit#(32) latOutSum;
+   method Bit#(32) latFirst;
 endinterface
 
 (* synthesize *)
@@ -77,9 +97,31 @@ module mkDecompressor (Decompressor);
    Reg#(Bit#(32)) cInEmpty <- mkReg(0);
    Reg#(Bit#(32)) cOutFull <- mkReg(0);
 
+   // ---- latency instrumentation -------------------------------------------
+   // At most 3 tiles are between tIn and tDone (one assembling in the back
+   // end, one in rl_front, the next one's first bitmap word in bmQ), so 4
+   // entries never fill. tDoneQ moves in lock-step with outQ.
+   Reg#(Bit#(32))             now       <- mkReg(0);
+   Reg#(Bit#(4))              bmWord    <- mkReg(0);   // bitmap words accepted, mod 16
+   CFFifo#(4, Bit#(32))       tInQ      <- mkCFFifo;
+   CFFifo#(4, Bit#(32))       tStartQ   <- mkCFFifo;
+   CFFifo#(1, Bit#(32))       tDoneQ    <- mkCFFifo;
+   Reg#(Bit#(32))             lFrontSum <- mkReg(0);
+   Reg#(Bit#(32))             lFrontMax <- mkReg(0);
+   Reg#(Bit#(32))             lInSum    <- mkReg(0);
+   Reg#(Bit#(32))             lInMax    <- mkReg(0);
+   Reg#(Bit#(32))             lOutSum   <- mkReg(0);
+   Reg#(Bit#(32))             lFirst    <- mkReg(0);
+   Reg#(Bool)                 firstSeen <- mkReg(False);
+
    // ---- back-end state ----------------------------------------------------
    Reg#(Bit#(8))                 wrChunk <- mkReg(0);
    Vector#(NChunks, Reg#(Chunk)) asm     <- replicateM(mkRegU);   // tile being assembled
+
+   (* fire_when_enabled, no_implicit_conditions *)
+   rule rl_tick;
+      now <= now + 1;
+   endrule
 
    // =======================================================================
    // Stage 1: aligner + dequantise
@@ -118,6 +160,8 @@ module mkDecompressor (Decompressor);
                cnt    = cnt - zeroExtend(shiftN);
                cBusy <= cBusy + 1;
                phase <= tileEnd ? 0 : (phase + take3);
+               if ((row == 0) && (sub == 0) && (done == 0))
+                  tStartQ.enq(now);
 
                if (last) begin
                   expQ.enq(ExpIn { mask: mask, sd: sdN, e: scQ.first });
@@ -189,7 +233,21 @@ module mkDecompressor (Decompressor);
          // pack of the nested vector has the same layout as pack(concat(t))
          // but is far cheaper for bsc to elaborate than a 512-element Vector.
          outQ.enq(pack(t));
+         tDoneQ.enq(now);
          wrChunk <= 0;
+
+         Bit#(32) lf = now - tStartQ.first;
+         Bit#(32) li = now - tInQ.first;
+         tStartQ.deq;
+         tInQ.deq;
+         lFrontSum <= lFrontSum + lf;
+         lInSum    <= lInSum + li;
+         if (lf > lFrontMax) lFrontMax <= lf;
+         if (li > lInMax)    lInMax    <= li;
+         if (!firstSeen) begin
+            lFirst    <= li;
+            firstSeen <= True;
+         end
       end
       else begin
          asm[wrChunk] <= o;
@@ -207,6 +265,8 @@ module mkDecompressor (Decompressor);
    method Bool   canPutBitmap = bmQ.notFull;
    method Action putBitmap (Bit#(32) x);
       bmQ.enq(x);
+      if (bmWord == 0) tInQ.enq(now);
+      bmWord <= bmWord + 1;
    endmethod
 
    method Bool   canPutScale = scQ.notFull;
@@ -223,12 +283,21 @@ module mkDecompressor (Decompressor);
    method TileBits tileFirst = outQ.first;
    method Action tileDeq;
       outQ.deq;
+      tDoneQ.deq;
+      lOutSum <= lOutSum + (now - tDoneQ.first);
    endmethod
 
    method Bit#(32) cntBusy    = cBusy;
    method Bit#(32) cntBubble  = cBubble;
    method Bit#(32) cntInEmpty = cInEmpty;
    method Bit#(32) cntOutFull = cOutFull;
+
+   method Bit#(32) latFrontSum = lFrontSum;
+   method Bit#(32) latFrontMax = lFrontMax;
+   method Bit#(32) latInSum    = lInSum;
+   method Bit#(32) latInMax    = lInMax;
+   method Bit#(32) latOutSum   = lOutSum;
+   method Bit#(32) latFirst    = lFirst;
 
 endmodule
 

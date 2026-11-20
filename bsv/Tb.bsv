@@ -3,7 +3,8 @@
 // Reads bitmap.hex / nz.hex / scale.hex / cfg.hex from the CURRENT DIRECTORY
 // (the sweep script cd's into each run directory). Prints
 //   ROW <tile> <row> <512-bit hex>   32 BF16 per row, element 0 in the low 16 bits
-//   CSV,W,L,B_bits,T,ntiles,total,busy,bubble,in_empty,out_full
+//   CSV,W,L,B_bits,T,ntiles,total,busy,bubble,in_empty,out_full,
+//       lat_front_sum,lat_front_max,lat_in_sum,lat_in_max,lat_out_sum,lat_first
 // python/deca/vectors.py::parse_sim_output reads both.
 //
 // cfg.hex: [0] nTiles  [1] B = memory bits per cycle  [2] T = consumer period
@@ -130,9 +131,11 @@ module mkTb (Empty);
    rule rl_report (finished);
       Bit#(32) wv = fromInteger(valueOf(W));
       Bit#(32) lv = fromInteger(valueOf(L));
-      $display("CSV,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d",
+      $display("CSV,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d",
                wv, lv, bBits, tCons, nTiles, totalCyc,
-               dut.cntBusy, dut.cntBubble, dut.cntInEmpty, dut.cntOutFull);
+               dut.cntBusy, dut.cntBubble, dut.cntInEmpty, dut.cntOutFull,
+               dut.latFrontSum, dut.latFrontMax, dut.latInSum, dut.latInMax,
+               dut.latOutSum, dut.latFirst);
       $finish(0);
    endrule
 
