@@ -1,4 +1,4 @@
-"""Plots 1-4 from results/results.csv and results/synth.csv.
+"""Plots 1-6 from results/results.csv and results/synth.csv.
     PYTHONPATH=python python -m deca.plots [--backend cyclesim|bluesim]
 Colour = L (fixed order), marker/panel = W. One y-axis per panel."""
 import argparse, csv, os
@@ -167,6 +167,93 @@ def plot4(syn, out, density=0.5, T=16):
     fig.tight_layout(); fig.savefig(out, dpi=160); plt.close(fig); print("wrote", out)
 
 
+# E6: colour = NOUT (categorical slots 1-3 in fixed order), panel = design
+# point, row = consumer mode. Static PNGs like plots 1-4, so no hover layer.
+NOUT_COLOR = {1: "#2a78d6", 2: "#eb6834", 3: "#1baf7a"}
+E6_PANELS = ((32, 32, "0.3"), (32, 8, "0.3"), (32, 8, "0.7"), (16, 16, "0.3"))
+E6_MODES = (("copy-out consumer (R = 0)", lambda T: 0),
+            ("in-place consumer (R = T)", lambda T: T))
+
+
+def _label_ends(ax, ends, gap=10):
+    """Direct labels at line ends, nudged apart vertically (>= gap points)
+    so coinciding lines don't print on top of each other."""
+    fig = ax.figure
+    fig.canvas.draw()
+    to_pt = 72.0 / fig.dpi
+    ys = [(ax.transData.transform(p)[1] * to_pt, n, p) for _, n, p in sorted(ends)]
+    placed = []
+    for y, n, p in ys:
+        y2 = max(y, placed[-1] + gap) if placed else y
+        placed.append(y2)
+        ax.annotate(f"NOUT {n}", p, textcoords="offset points", xytext=(8, y2 - y),
+                    va="center", fontsize=8, color=INK)
+
+
+def _e6_grid(rows, out, metric, ylabel, title, ideal=None):
+    r6 = [r for r in rows if r["exp"] == "E6"]
+    if not r6:
+        return
+    idx = {(int(r["W"]), int(r["L"]), r["d_nominal"], int(r["T"]), int(r["R"]), int(r["nout"])): r
+           for r in r6}
+    Ts = sorted({int(r["T"]) for r in r6})
+    fig, axs = plt.subplots(2, len(E6_PANELS), figsize=(3.3 * len(E6_PANELS) + 0.6, 6.6),
+                            sharex=True, squeeze=False)
+    for row, (mode, Rof) in enumerate(E6_MODES):
+        for col, (W, L, d) in enumerate(E6_PANELS):
+            ax = axs[row][col]
+            if ideal:
+                ys = [ideal(idx[(W, L, d, T, Rof(T), 2)], T) for T in Ts]
+                ax.plot(Ts, ys, color=MUTED, lw=1, ls="--", zorder=1,
+                        label="ideal: max(T, decompression)")
+            ends = []
+            # draw 3, 2, 1 so NOUT = 1 (the one that differs) is on top where lines coincide
+            for n in sorted(NOUT_COLOR, reverse=True):
+                pts = [(T, metric(idx[(W, L, d, T, Rof(T), n)])) for T in Ts
+                       if (W, L, d, T, Rof(T), n) in idx]
+                if not pts:
+                    continue
+                ax.plot([p[0] for p in pts], [p[1] for p in pts], color=NOUT_COLOR[n], lw=2,
+                        marker="o", ms=8, mec="#fcfcfb", mew=2, zorder=3 + (3 - n),
+                        label=f"NOUT = {n}")
+                ends.append((pts[-1][1], n, pts[-1]))
+            if col == len(E6_PANELS) - 1:              # direct labels in the last panel only
+                _label_ends(ax, ends)
+            ax.set_xscale("log", base=2)
+            ax.set_xticks(Ts); ax.set_xticklabels([str(T) for T in Ts]); ax.minorticks_off()
+            ax.set_ylim(bottom=0)
+            if row == 0:
+                ax.set_title(f"W={W}, L={L}, d={d}")
+            if row == 1:
+                ax.set_xlabel("consumer period T (cycles)")
+            if col == 0:
+                ax.set_ylabel(f"{mode}\n{ylabel}")
+    h, l = axs[0][-1].get_legend_handles_labels()
+    order = sorted(range(len(l)), key=lambda i: (not l[i].startswith("ideal"), l[i]))
+    axs[0][-1].legend([h[i] for i in order], [l[i] for i in order], fontsize=8,
+                      loc="upper left", bbox_to_anchor=(1.25, 1.0))
+    fig.suptitle(title, x=0.01, ha="left", fontsize=12, fontweight="bold")
+    fig.tight_layout()
+    fig.text(0.01, -0.01, "Memory is not a limit (B = 4096 bits/cycle), 64 tiles per point. "
+             "Where lines coincide, NOUT 1 is drawn on top of 2, and 2 on top of 3.",
+             ha="left", va="top", fontsize=8, color=MUTED)
+    fig.savefig(out, dpi=160, bbox_inches="tight"); plt.close(fig); print("wrote", out)
+
+
+def plot5(rows, out):
+    """Throughput: cycles per tile. One buffer serialises decompression and an
+    in-place consumer (~T + D); two overlap them (~max(T, D))."""
+    _e6_grid(rows, out, lambda r: float(r["cyc_per_tile"]), "cycles per tile (lower is better)",
+             "E6  Output buffering: throughput",
+             ideal=lambda r, T: max(T, float(r["model_exact"])))
+
+
+def plot6(rows, out):
+    """Latency: first bitmap word in -> tile written to an output buffer."""
+    _e6_grid(rows, out, lambda r: float(r["lat_in_avg"]), "input-to-output latency (cycles)",
+             "E6  Output buffering: tile latency")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--backend", default=None, help="only plot rows from this backend")
@@ -181,7 +268,8 @@ def main():
         plot4(syn, o("plot4_e4_throughput_vs_area.png"))
         return
     rows = load(os.path.join(ROOT, "results", "results.csv"),
-                key=("exp", "backend", "W", "L", "B_bits", "T", "depth", "source", "d_nominal"))
+                key=("exp", "backend", "W", "L", "B_bits", "T", "depth", "source", "d_nominal",
+                     "nout", "R"))
     if a.backend:
         rows = [r for r in rows if r["backend"] == a.backend]
     syn = load_synth(os.path.join(ROOT, "results", "synth.csv"))
@@ -190,6 +278,8 @@ def main():
     plot2(rows, o("plot2_e2_real_vs_uniform.png"))
     plot3(syn, o("plot3_e4_luts_by_block.png"))
     plot4(syn, o("plot4_e4_throughput_vs_area.png"))
+    plot5(rows, o("plot5_e6_buffering_throughput.png"))
+    plot6(rows, o("plot6_e6_buffering_latency.png"))
 
 
 if __name__ == "__main__":
