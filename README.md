@@ -9,7 +9,7 @@ bubble model, and the sweep / synthesis / plot scripts for E1, E2, E4, E6.
 
 | Piece | State |
 |---|---|
-| Python golden model, analytical model, cycle twin | tested: `make test` (44 tests), `make smoke` |
+| Python golden model, analytical model, cycle twin | tested: `make test` (61 tests), `make smoke` |
 | Sweeps, plots, Yosys flow, stat parser | tested (Yosys 0.33, on stand-in Verilog) |
 | Bluespec (`bsv/*.bsv`) | compiles with bsc 2026.01; Bluesim bit-exact and counter-exact (incl. latency counters) vs. the twin at all nine (W, L) points (20 Nov) |
 | `setup_fedora.sh native`, OPT-125M download | untested (package names / network) |
@@ -44,6 +44,9 @@ counts change between Yosys versions, so do the whole E4 sweep on one setup.
     PYTHONPATH=python python -m deca.real_weights --layer 5 --proj fc1 --density 0.5 0.3
     make e2 BACKEND=bluesim           # E2 on results/tiles_*.npz (clustered proxy if none)
     make synth-all                    # E4 -> results/synth.csv
+    make e6-sims && make e6 BACKEND=both   # E6 output buffering, NOUT 1/2/3 -> results/results.csv
+    make synth-buf SYNTH_CSV=build/synth_buf_all.csv   # area of NOUT 1/2/3 at the E6 points
+    make smoke1 W=32 L=8 NOUT=1 BACKEND=both           # gate for a non-default buffer count
     make plots                        # the four plots -> results/*.png
 
 Every target also works with `BACKEND=cyclesim` (the default), so the Python
@@ -75,6 +78,9 @@ person is never blocked on the RTL.
 4. A chunk with K nonzeros takes max(1, ceil(K/L)) cycles in `rl_front`.
 5. L is DECA's dequant capacity Lq. DECA's 4-bit baseline is Lq = 32 (bubble-free).
 6. B is in bits per cycle (cfg.hex), T = 16, memory latency is a start-up delay.
+   R (cfg.hex[6]) = cycles the consumer holds the output buffer after accepting
+   a tile: 0 copies it out at once (the default, as before), R = T reads it in
+   place for its whole operation. The buffer is released in cycle accept + R.
 7. Counters: every `rl_front` cycle with tiles outstanding is exactly one of
    busy / in_empty / out_full; bubble is a subset of busy.
 8. Latency, per tile, from three timestamps: tIn (first bitmap word accepted),
@@ -83,12 +89,20 @@ person is never blocked on the RTL.
    - `lat_front` = tDone - tStart: decompression latency. Unstalled it equals
      the tile's rl_front cycles + 1 (`model.tile_latency_front`).
    - `lat_in` = tDone - tIn: adds the wait in the input queues.
-   - `lat_out` = consumer dequeue - tDone: how long a finished tile waits.
-     It is 1 when the consumer keeps up.
+   - `lat_out` = release (tileDeq) - tDone: how long a finished tile occupies
+     the output buffer, including the consumer's hold time R. It is 1 when the
+     consumer keeps up and R = 0.
    - `lat_first` = lat_in of tile 0 (cold start).
    Averages and maxima are per run. The counters add about 540 FFs (seven 32-bit
    registers and three small timestamp FIFOs) to the RTL;
    E4 numbers synthesised before 20 Nov don't include them.
+9. Output buffering, `NOUT` (make) / `DECA_NOUT` (bsc), default 2:
+   - 1: the assembly register is the output. The back end can't write the
+     next tile until the consumer releases the current one.
+   - 2: DECA's double buffering. Assemble one tile while the consumer holds the other.
+   - 3+: extra finished tiles queue behind the assembly register.
+   Builds go to `build/W.._L.._D.._O<n>` (no suffix for 2). Synthesis rows
+   carry a `nout` column; the E4 plots use only NOUT = 2.
 
 ## If the first bsc run complains
 
