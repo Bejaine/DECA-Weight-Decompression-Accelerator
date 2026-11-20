@@ -100,7 +100,7 @@ def test_run_dir_roundtrip(tmp_path):
         for r in range(16):
             v = sum(int(tile[r * 32 + c]) << (16 * c) for c in range(32))
             txt += f"ROW {t} {r} {v:0128x}\n"
-    txt += "CSV,32,8,512,16,2,100,90,10,0,0\n"
+    txt += "CSV,32,8,512,16,2,100,90,10,0,0,40,21,50,26,2,24\n"
     got, csv = vectors.parse_sim_output(txt)
     assert vectors.compare(got, s["expected"]) == [] and csv["bubble"] == 10
 
@@ -120,3 +120,37 @@ def test_betabinomial_reduces_to_binomial_and_matches_monte_carlo():
         ks = np.arange(W + 1); pm = np.array(model.betabinom_pmf(W, d, D))
         var = (pm * ks ** 2).sum() - ((pm * ks).sum()) ** 2
         assert abs(var / (W * d * (1 - d)) - D) < 1e-6
+
+
+@pytest.mark.parametrize("W,L", CONFIGS)
+def test_latency_counters_match_model_when_unstalled(W, L):
+    """B huge, T=0: tDone - tStart is the tile's rl_front cycles + 1 (model),
+    and every finished tile is taken the cycle after it is written."""
+    rng = np.random.default_rng(W * 7 + L)
+    tiles = [fmt.random_tile(rng, d) for d in (0.0, 0.2, 0.5, 0.8, 1.0) for _ in range(2)]
+    tiles += [(q, e) for _, q, e in fmt.edge_tiles()]
+    s = vectors.build_stream(tiles)
+    _, c = cyclesim.run(W, L, s["bitmap"], s["nz"], s["scale"], s["n"], B_bits=4096, T=0)
+    want = [model.tile_latency_front(b, W, L) for b in s["bits"]]
+    assert c.lat_front_sum == sum(want)
+    assert c.lat_front_max == max(want)
+    assert c.lat_out_sum == s["n"]
+    assert c.lat_in_sum >= c.lat_front_sum and c.lat_in_max >= c.lat_front_max
+
+
+@pytest.mark.parametrize("B_bits,T", [(8, 16), (64, 0), (512, 40), (4096, 64)])
+def test_latency_counters_under_stalls(B_bits, T):
+    """Stalls can only add latency; a slow consumer shows up as output wait."""
+    rng = np.random.default_rng(B_bits * 3 + T)
+    s = vectors.build_stream([fmt.random_tile(rng, d) for d in (0.3, 0.9, 0.1, 1.0, 0.5, 0.0)])
+    for W, L in ((32, 8), (16, 16), (32, 32), (8, 4)):
+        _, c = cyclesim.run(W, L, s["bitmap"], s["nz"], s["scale"], s["n"],
+                            B_bits=B_bits, T=T, latency=5)
+        assert c.lat_front_sum >= sum(model.tile_latency_front(b, W, L) for b in s["bits"])
+        assert c.lat_in_sum >= c.lat_front_sum
+        assert c.lat_first > 0 and c.lat_in_max >= c.lat_first
+        assert c.lat_out_sum >= s["n"]
+        slowest = max(model.exact_cycles_per_tile(b, W, L)[0] for b in s["bits"])
+        if B_bits >= 4096 and T >= 2 * slowest:
+            # consumer-bound (memory is not): finished tiles wait for it
+            assert c.lat_out_sum > 2 * s["n"]
