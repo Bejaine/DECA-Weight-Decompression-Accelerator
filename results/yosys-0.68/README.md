@@ -43,3 +43,23 @@ and the same target (xc7, `synth_xilinx`).
 
 Per-block LUT counts shift by up to about 35% between Yosys versions. Never mix
 versions within one plot, and give the Yosys version in the report.
+
+## Output buffering area (`synth_buf.csv`)
+
+NOUT = 1, 2, 3 output tile buffers at the three E6 points, synthesised on
+20 Nov with the same Yosys 0.68 flow. The RTL already has the latency
+counters, so the NOUT = 2 rows sit about 500 FFs above `synth.csv`.
+Command: `make synth-buf SYNTH_CSV=build/synth_buf_all.csv`. Keep only the
+rows that have a `nout` value, because synth-merge also picks up older builds.
+
+| W | L | NOUT | LUTs (flat) | FFs |
+|---|---|---|---|---|
+| 32 | 32 | 1 / 2 / 3 | 14,649 / 14,431 / 22,832 | 12,485 / 20,165 / 28,389 |
+| 32 | 8 | 1 / 2 / 3 | 12,135 / 12,109 / 20,459 | 11,935 / 19,615 / 27,839 |
+| 16 | 16 | 1 / 2 / 3 | 6,591 / 6,583 / 14,609 | 10,806 / 18,742 / 26,966 |
+
+- **Each tile buffer is about 7,700–8,200 FFs** (512 × 16 bits = 8,192).
+- **Going from 1 to 2 buffers costs no LUTs.**
+- **Going from 2 to 3 costs about 8,000 LUTs.** The finished-tile queue becomes
+  a 2-entry `CFFifo`, which shifts all 8,192 bits on every dequeue and needs a
+  write-index mux. A circular buffer or block RAM would avoid that.

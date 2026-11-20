@@ -36,14 +36,14 @@ def _dump(path, vals, width, pad_to=None):
         f.write("\n".join(f"{int(v):0{width}x}" for v in vals) + "\n")
 
 
-def write_run(d, stream, B_bits=512, T=16, latency=0, watchdog=None):
+def write_run(d, stream, B_bits=512, T=16, latency=0, watchdog=None, R=0):
     os.makedirs(d, exist_ok=True)
     n = stream["n"]
     assert 1 <= n <= MAX_TILES
     _dump(f"{d}/bitmap.hex", stream["bitmap"], 8, BM_LINES)
     _dump(f"{d}/nz.hex", stream["nz"], 8, NZ_LINES)
     _dump(f"{d}/scale.hex", stream["scale"], 2, SC_LINES)
-    cfg = [n, B_bits, T, latency, len(stream["nz"]), watchdog or 20000 + n * 100000]
+    cfg = [n, B_bits, T, latency, len(stream["nz"]), watchdog or 20000 + n * 100000, R]
     _dump(f"{d}/cfg.hex", cfg, 8, CFG_LINES)
     _dump(f"{d}/expected.hex", np.concatenate(stream["expected"]), 4)
 

@@ -154,3 +154,48 @@ def test_latency_counters_under_stalls(B_bits, T):
         if B_bits >= 4096 and T >= 2 * slowest:
             # consumer-bound (memory is not): finished tiles wait for it
             assert c.lat_out_sum > 2 * s["n"]
+
+
+@pytest.mark.parametrize("nout", [1, 2, 3])
+@pytest.mark.parametrize("B_bits,T,R", [(4096, 0, 0), (4096, 16, 16), (4096, 40, 10), (24, 16, 16), (64, 8, 30)])
+def test_output_buffering_bit_exact(nout, B_bits, T, R):
+    rng = np.random.default_rng(nout * 1000 + B_bits + T + R)
+    tiles = [fmt.random_tile(rng, d) for d in (0.2, 1.0, 0.0, 0.6, 0.9)]
+    tiles += [(q, e) for _, q, e in fmt.edge_tiles()[:4]]
+    s = vectors.build_stream(tiles)
+    for W, L in ((32, 32), (32, 8), (8, 4)):
+        got, c = cyclesim.run(W, L, s["bitmap"], s["nz"], s["scale"], s["n"],
+                              B_bits=B_bits, T=T, latency=3, nout=nout, R=R)
+        assert vectors.compare(got, s["expected"]) == []
+        assert c.lat_out_sum >= s["n"] * max(1, R)       # each tile is held >= R cycles
+
+
+def test_single_buffer_serialises_with_in_place_consumer():
+    """R = T: one buffer -> period ~ T + decompression; two buffers overlap
+    them -> period ~ max(T, decompression). More buffers never slow it down."""
+    rng = np.random.default_rng(11)
+    s = vectors.build_stream([fmt.random_tile(rng, 0.5) for _ in range(24)])
+    W, L, T = 32, 32, 16
+    D = np.mean([model.exact_cycles_per_tile(b, W, L)[0] for b in s["bits"]])   # 16 here
+    per = {}
+    for nout in (1, 2, 3):
+        _, c = cyclesim.run(W, L, s["bitmap"], s["nz"], s["scale"], s["n"],
+                            B_bits=4096, T=T, nout=nout, R=T)
+        per[nout] = c.total / s["n"]
+    assert per[1] >= T + D - 6          # a few chunks pre-fill expQ/sclQ while blocked
+    assert per[2] <= max(T, D) + 3
+    assert per[1] >= per[2] >= per[3]
+
+
+def test_extra_buffers_add_latency_when_consumer_bound():
+    """Copy-out consumer slower than the decompressor: throughput is set by T
+    whatever NOUT is, but deeper buffering queues finished tiles longer."""
+    rng = np.random.default_rng(12)
+    s = vectors.build_stream([fmt.random_tile(rng, 0.5) for _ in range(24)])
+    res = {}
+    for nout in (1, 2, 3):
+        _, c = cyclesim.run(32, 32, s["bitmap"], s["nz"], s["scale"], s["n"],
+                            B_bits=4096, T=32, nout=nout, R=0)
+        res[nout] = (c.total, c.lat_in_sum)
+    assert abs(res[1][0] - res[3][0]) <= 32
+    assert res[1][1] < res[2][1]

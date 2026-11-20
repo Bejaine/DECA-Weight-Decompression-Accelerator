@@ -23,6 +23,13 @@ plt.rcParams.update({"font.size": 10, "axes.edgecolor": GRID, "axes.labelcolor":
                      "axes.titlesize": 11, "axes.titleweight": "bold", "axes.titlelocation": "left"})
 
 
+def load_synth(path):
+    """E4 rows only: the default double-buffered design (NOUT = 2; files from
+    before the nout column count as 2)."""
+    rows = [r for r in load(path) if r.get("nout") in (None, "", "2")]
+    return list({(r["W"], r["L"], r["block"]): r for r in rows}.values())
+
+
 def load(path, key=None):
     """Read a CSV; if `key` is given, keep only the LAST row per key so
     re-running a sweep replaces old points instead of duplicating them."""
@@ -168,7 +175,7 @@ def main():
                         "the plots go next to it and plots 1-2 are skipped")
     a = p.parse_args()
     if a.synth:
-        syn = load(a.synth, key=("W", "L", "block"))
+        syn = load_synth(a.synth)
         o = lambda n: os.path.join(os.path.dirname(os.path.abspath(a.synth)), n)
         plot3(syn, o("plot3_e4_luts_by_block.png"))
         plot4(syn, o("plot4_e4_throughput_vs_area.png"))
@@ -177,7 +184,7 @@ def main():
                 key=("exp", "backend", "W", "L", "B_bits", "T", "depth", "source", "d_nominal"))
     if a.backend:
         rows = [r for r in rows if r["backend"] == a.backend]
-    syn = load(os.path.join(ROOT, "results", "synth.csv"), key=("W", "L", "block"))
+    syn = load_synth(os.path.join(ROOT, "results", "synth.csv"))
     o = lambda n: os.path.join(ROOT, "results", n)
     plot1(rows, o("plot1_e1_model_vs_measured.png"))
     plot2(rows, o("plot2_e2_real_vs_uniform.png"))
