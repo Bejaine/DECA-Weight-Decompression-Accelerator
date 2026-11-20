@@ -9,9 +9,9 @@ bubble model, and the sweep / synthesis / plot scripts for E1, E2, E4, E6.
 
 | Piece | State |
 |---|---|
-| Python golden model, analytical model, cycle twin | tested: `make test` (30 tests), `make smoke` |
+| Python golden model, analytical model, cycle twin | tested: `make test` (44 tests), `make smoke` |
 | Sweeps, plots, Yosys flow, stat parser | tested (Yosys 0.33, on stand-in Verilog) |
-| Bluespec (`bsv/*.bsv`) | compiles with bsc 2026.01; Bluesim bit-exact and counter-exact vs. the twin at all nine (W, L) points (17 Nov) |
+| Bluespec (`bsv/*.bsv`) | compiles with bsc 2026.01; Bluesim bit-exact and counter-exact (incl. latency counters) vs. the twin at all nine (W, L) points (20 Nov) |
 | `setup_fedora.sh native`, OPT-125M download | untested (package names / network) |
 
 The cycle twin (`python/deca/cyclesim.py`) mirrors `Decompressor.bsv` rule by
@@ -77,6 +77,18 @@ person is never blocked on the RTL.
 6. B is in bits per cycle (cfg.hex), T = 16, memory latency is a start-up delay.
 7. Counters: every `rl_front` cycle with tiles outstanding is exactly one of
    busy / in_empty / out_full; bubble is a subset of busy.
+8. Latency, per tile, from three timestamps: tIn (first bitmap word accepted),
+   tStart (first rl_front cycle of the tile's first chunk), tDone (tile written
+   to the output buffer). The CSV reports
+   - `lat_front` = tDone - tStart: decompression latency. Unstalled it equals
+     the tile's rl_front cycles + 1 (`model.tile_latency_front`).
+   - `lat_in` = tDone - tIn: adds the wait in the input queues.
+   - `lat_out` = consumer dequeue - tDone: how long a finished tile waits.
+     It is 1 when the consumer keeps up.
+   - `lat_first` = lat_in of tile 0 (cold start).
+   Averages and maxima are per run. The counters add about 540 FFs (seven 32-bit
+   registers and three small timestamp FIFOs) to the RTL;
+   E4 numbers synthesised before 20 Nov don't include them.
 
 ## If the first bsc run complains
 
