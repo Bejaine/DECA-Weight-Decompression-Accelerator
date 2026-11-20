@@ -21,10 +21,20 @@ import Vector :: *;
 `ifndef DECA_FIFO_DEPTH
 `define DECA_FIFO_DEPTH 2
 `endif
+// Number of 512-element output tile buffers (DECA's TOut registers).
+//   1 = single: the assembly register IS the output; the back end cannot
+//       write the next tile until the consumer releases the current one.
+//   2 = double (default, DECA's design): assemble one tile while the
+//       consumer holds the other.  3+ = extra queued finished tiles.
+`ifndef DECA_NOUT
+`define DECA_NOUT 2
+`endif
 
 typedef `DECA_W           W;
 typedef `DECA_L           L;
 typedef `DECA_FIFO_DEPTH  InDepth;
+typedef `DECA_NOUT        NOut;
+typedef TMax#(1, TSub#(NOut, 1)) OutQDepth;   // finished-tile queue behind the assembly register
 
 typedef 512                    TileElems;
 typedef TDiv#(TileElems, W)    NChunks;         // chunks per tile

@@ -58,4 +58,15 @@ module mkCFFifo (CFFifo#(n, t))
    endmethod
 endmodule
 
+// Stand-in with no state, for a queue that a configuration does not use
+// (lets one module body instantiate either a real or an absent queue).
+module mkNullCFFifo (CFFifo#(n, t))
+   provisos (Bits#(t, tsz));
+   method Bool   notFull  = False;
+   method Bool   notEmpty = False;
+   method t      first    = ?;
+   method Action enq (t x) = noAction;
+   method Action deq       = noAction;
+endmodule
+
 endpackage

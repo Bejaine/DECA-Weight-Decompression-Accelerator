@@ -9,6 +9,8 @@
 //
 // cfg.hex: [0] nTiles  [1] B = memory bits per cycle  [2] T = consumer period
 //          [3] memory latency (cycles)  [4] nz words in stream  [5] watchdog
+//          [6] R = cycles the consumer holds the output buffer after accepting
+//              a tile (0 = copies it out at once; T = reads it in place)
 package Tb;
 
 import Vector       :: *;
@@ -26,7 +28,7 @@ module mkTb (Empty);
    RegFile#(Bit#(12), Bit#(8))  scMem  <- mkRegFileFullLoad("scale.hex");
    RegFile#(Bit#(4),  Bit#(32)) cfgMem <- mkRegFileFullLoad("cfg.hex");
 
-   Vector#(6, Reg#(Bit#(32))) cfg <- replicateM(mkReg(0));
+   Vector#(7, Reg#(Bit#(32))) cfg <- replicateM(mkReg(0));
    Reg#(Bit#(4)) initIdx  <- mkReg(0);
    Reg#(Bool)    loaded   <- mkReg(False);
    Reg#(Bool)    started  <- mkReg(False);
@@ -38,6 +40,7 @@ module mkTb (Empty);
    Bit#(32) latency = cfg[3];
    Bit#(32) nNz     = cfg[4];
    Bit#(32) wdog    = cfg[5];
+   Bit#(32) rHold   = cfg[6];
 
    Reg#(Bit#(32)) cycle    <- mkReg(0);
    Reg#(Bit#(32)) credit   <- mkReg(0);
@@ -47,11 +50,14 @@ module mkTb (Empty);
    Reg#(Bit#(32)) busyCnt  <- mkReg(0);
    Reg#(Bit#(32)) tilesGot <- mkReg(0);
    Reg#(Bit#(32)) totalCyc <- mkReg(0);
+   Reg#(Bit#(32)) holdCnt  <- mkReg(0);     // cycles left before releasing the buffer
+   Reg#(Bool)     holding  <- mkReg(False);
+   Reg#(Bool)     allIn    <- mkReg(False); // last tile accepted, waiting for its release
 
    // ---- load cfg.hex one entry per cycle, then start the DUT ---------------
    rule rl_init (!loaded);
       cfg[initIdx] <= cfgMem.sub(initIdx);
-      if (initIdx == 5) loaded <= True;
+      if (initIdx == 6) loaded <= True;
       else              initIdx <= initIdx + 1;
    endrule
 
@@ -108,12 +114,28 @@ module mkTb (Empty);
          $finish(1);
       end
 
-      // consumer: accept a tile, then stay busy for T cycles
+      // consumer: accept a tile, then stay busy for T cycles. It releases the
+      // output buffer (tileDeq) R cycles after accepting, or at once if R = 0.
+      // (One tileDeq call site: bsc rejects two calls of one method in a rule.)
+      Bool doRelease = holding && (holdCnt == 0);
+      Bool accept  = (busyCnt == 0) && !allIn && !holding && dut.tileValid;
+      if (doRelease || (accept && (rHold == 0)))
+         dut.tileDeq;
+      if (doRelease) begin
+         holding <= False;
+         if (allIn) finished <= True;
+      end
+      else if (holding)
+         holdCnt <= holdCnt - 1;
+
       if (busyCnt != 0)
          busyCnt <= busyCnt - 1;
-      else if (dut.tileValid) begin
+      else if (accept) begin
          Bit#(8192) bits = dut.tileFirst;
-         dut.tileDeq;
+         if (rHold != 0) begin
+            holding <= True;
+            holdCnt <= rHold - 1;
+         end
          for (Integer r = 0; r < 16; r = r + 1) begin
             Bit#(512) rb = bits[512 * r + 511 : 512 * r];
             Bit#(8)   rr = fromInteger(r);
@@ -122,8 +144,9 @@ module mkTb (Empty);
          tilesGot <= tilesGot + 1;
          busyCnt  <= (tCons == 0) ? 0 : (tCons - 1);
          if ((tilesGot + 1) == nTiles) begin
-            finished <= True;
+            allIn    <= True;
             totalCyc <= cycle + 1;
+            if (rHold == 0) finished <= True;
          end
       end
    endrule
