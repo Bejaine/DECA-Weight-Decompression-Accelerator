@@ -35,6 +35,9 @@ typedef `DECA_L           L;
 typedef `DECA_FIFO_DEPTH  InDepth;
 typedef `DECA_NOUT        NOut;
 typedef TMax#(1, TSub#(NOut, 1)) OutQDepth;   // finished-tile queue behind the assembly register
+// Tiles between "first bitmap word accepted" and "tile done": one assembling,
+// one in rl_front, plus every tile with a bitmap word waiting in bmQ.
+typedef TAdd#(TDiv#(InDepth, 16), 4) TInDepth;
 
 typedef 512                    TileElems;
 typedef TDiv#(TileElems, W)    NChunks;         // chunks per tile

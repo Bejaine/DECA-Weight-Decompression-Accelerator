@@ -30,7 +30,7 @@ CORE     = 8:4 8:8 16:4 16:8 32:4 32:8
 EXTRA    = 16:16 32:16 32:32
 SRC      = $(wildcard bsv/*.bsv)
 
-.PHONY: test sim sims verilog synth synth-all synth-merge synth-buf smoke smoke1 e1 e2 e6 e6-sims e6in plots clean
+.PHONY: test sim sims verilog synth synth-all synth-merge synth-buf smoke smoke1 e1 e2 e3 e6 e6-sims e6in e6in-sims plots clean
 test:
 	$(PY) -m pytest -q tests
 
@@ -83,8 +83,16 @@ e6-sims:
 	@for p in $(E6PTS); do for n in 1 2 3; do $(MAKE) --no-print-directory sim W=$${p%%:*} L=$${p##*:} NOUT=$$n || exit 1; done; done
 e6:
 	$(PY) -m deca.sweep e6 --backend $(BACKEND) --tiles 64
+# E6in input buffering: memory latency x input queue depth (DEPTH is compile-time)
+E6IN_PTS    = 32:32 32:8
+E6IN_DEPTHS = 2 4 8 16 32 64
+e6in-sims:
+	@for p in $(E6IN_PTS); do for d in $(E6IN_DEPTHS); do $(MAKE) --no-print-directory sim W=$${p%%:*} L=$${p##*:} DEPTH=$$d || exit 1; done; done
 e6in:
-	$(PY) -m deca.sweep e6in --backend $(BACKEND) --tiles 16
+	$(PY) -m deca.sweep e6in --backend $(BACKEND) --tiles 64
+# E3 Roof-Surface regions on the default design (needs `make sims`)
+e3:
+	$(PY) -m deca.sweep e3 --backend $(BACKEND) --tiles 64
 plots:
 	$(PY) -m deca.plots
 

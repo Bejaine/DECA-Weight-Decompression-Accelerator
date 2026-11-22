@@ -51,6 +51,11 @@ interface Decompressor;
    method Action   putScale (Bit#(8) e);
    method Bool     canPutNz;
    method Action   putNz (NzIn x);
+   // input-queue occupancy, for a loader that reserves a slot per request
+   // in flight (memory latency model in Tb.bsv)
+   method Bit#(8)  bmCount;
+   method Bit#(8)  scCount;
+   method Bit#(8)  nzCount;
    // output: unguarded, test tileValid first
    method Bool     tileValid;
    method TileBits tileFirst;     // pack(Tile): element i in bits [16i+15:16i]
@@ -105,12 +110,13 @@ module mkDecompressor (Decompressor);
    Reg#(Bit#(32)) cOutFull <- mkReg(0);
 
    // ---- latency instrumentation -------------------------------------------
-   // At most 3 tiles are between tIn and tDone (one assembling in the back
-   // end, one in rl_front, the next one's first bitmap word in bmQ), so 4
-   // entries never fill. tDoneQ moves in lock-step with outQ (or fullQ).
+   // Tiles between tIn and tDone: one assembling in the back end, one in
+   // rl_front, plus every tile with a bitmap word waiting in bmQ (up to
+   // InDepth/16 + 1), so TInDepth = InDepth/16 + 4 never fills; tStartQ only
+   // ever holds the two tiles past rl_front. tDoneQ moves with outQ (or fullQ).
    Reg#(Bit#(32))             now       <- mkReg(0);
    Reg#(Bit#(4))              bmWord    <- mkReg(0);   // bitmap words accepted, mod 16
-   CFFifo#(4, Bit#(32))       tInQ      <- mkCFFifo;
+   CFFifo#(TInDepth, Bit#(32)) tInQ     <- mkCFFifo;   // first bitmap word accepted for each tile, used to compute input latency
    CFFifo#(4, Bit#(32))       tStartQ   <- mkCFFifo;
    CFFifo#(OutQDepth, Bit#(32)) tDoneQ  <- mkCFFifo;
    Reg#(Bit#(32))             lFrontSum <- mkReg(0);
@@ -293,6 +299,10 @@ module mkDecompressor (Decompressor);
    method Action putNz (NzIn x);
       nzQ.enq(x);
    endmethod
+
+   method Bit#(8) bmCount = bmQ.count;
+   method Bit#(8) scCount = scQ.count;
+   method Bit#(8) nzCount = nzQ.count;
 
    method Bool   tileValid = single ? fullQ.notEmpty : outQ.notEmpty;
    method TileBits tileFirst = single ? pack(readVReg(asm)) : outQ.first;

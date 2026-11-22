@@ -17,6 +17,7 @@ import Vector :: *;
 interface CFFifo#(numeric type n, type t);
    method Bool   notFull;
    method Bool   notEmpty;
+   method Bit#(8) count;      // entries held (start of cycle) representing fifo occupancy
    method t      first;
    method Action enq (t x);
    method Action deq;
@@ -26,14 +27,14 @@ module mkCFFifo (CFFifo#(n, t))
    provisos (Bits#(t, tsz));
 
    Vector#(n, Reg#(t)) data  <- replicateM(mkRegU);
-   Reg#(Bit#(8))       count <- mkReg(0);
+   Reg#(Bit#(8))       cnt   <- mkReg(0); // renamed the internal count register to avoid conflict with the count method
    RWire#(t)           enqW  <- mkRWire;
    PulseWire           deqW  <- mkPulseWire;
 
    (* fire_when_enabled, no_implicit_conditions *)
    rule rl_commit;
       Vector#(n, t) d = readVReg(data);
-      Bit#(8)       c = count;
+      Bit#(8)       c = cnt;
       if (deqW) begin
          for (Integer i = 0; i + 1 < valueOf(n); i = i + 1)
             d[i] = d[i + 1];
@@ -44,11 +45,12 @@ module mkCFFifo (CFFifo#(n, t))
          c    = c + 1;
       end
       writeVReg(data, d);
-      count <= c;
+      cnt <= c; // update the internal count register at the end of the cycle
    endrule
 
-   method Bool   notFull  = (count < fromInteger(valueOf(n)));
-   method Bool   notEmpty = (count != 0);
+   method Bool   notFull  = (cnt < fromInteger(valueOf(n))); // check against the internal count register
+   method Bool   notEmpty = (cnt != 0);
+   method Bit#(8) count   = cnt; // return the internal count register
    method t      first    = data[0];
    method Action enq (t x);
       enqW.wset(x);
@@ -64,6 +66,7 @@ module mkNullCFFifo (CFFifo#(n, t))
    provisos (Bits#(t, tsz));
    method Bool   notFull  = False;
    method Bool   notEmpty = False;
+   method Bit#(8) count   = 0;
    method t      first    = ?;
    method Action enq (t x) = noAction;
    method Action deq       = noAction;

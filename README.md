@@ -9,7 +9,7 @@ bubble model, and the sweep / synthesis / plot scripts for E1, E2, E4, E6.
 
 | Piece | State |
 |---|---|
-| Python golden model, analytical model, cycle twin | tested: `make test` (61 tests), `make smoke` |
+| Python golden model, analytical model, cycle twin | tested: `make test` (69 tests), `make smoke` |
 | Sweeps, plots, Yosys flow, stat parser | tested (Yosys 0.33, on stand-in Verilog) |
 | Bluespec (`bsv/*.bsv`) | compiles with bsc 2026.01; Bluesim bit-exact and counter-exact (incl. latency counters) vs. the twin at all nine (W, L) points (20 Nov) |
 | `setup_fedora.sh native`, OPT-125M download | untested (package names / network) |
@@ -47,6 +47,8 @@ counts change between Yosys versions, so do the whole E4 sweep on one setup.
     make e6-sims && make e6 BACKEND=both   # E6 output buffering, NOUT 1/2/3 -> results/results.csv
     make synth-buf SYNTH_CSV=build/synth_buf_all.csv   # area of NOUT 1/2/3 at the E6 points
     make smoke1 W=32 L=8 NOUT=1 BACKEND=both           # gate for a non-default buffer count
+    make sims && make e3 BACKEND=both                  # E3 Roof-Surface regions -> results/results.csv
+    make e6in-sims && make e6in BACKEND=both           # input buffering: memory latency x queue depth
     make plots                        # the four plots -> results/*.png
 
 Every target also works with `BACKEND=cyclesim` (the default), so the Python
@@ -81,6 +83,14 @@ person is never blocked on the RTL.
    R (cfg.hex[6]) = cycles the consumer holds the output buffer after accepting
    a tile: 0 copies it out at once (the default, as before), R = T reads it in
    place for its whole operation. The buffer is released in cycle accept + R.
+   M (cfg.hex[7]) = memory latency per request. A request issued in cycle c
+   is put into the input queue in cycle c + M. Like DECA's load queue, it is
+   only issued when its slot is free: in flight + queued < DEPTH (the
+   decompressor exposes bmCount / scCount / nzCount). M = 0 is the old model.
+   The bandwidth credit is capped at max(B, 40 + 32 * NzWords) bits: at
+   least one request of every stream, so a full nz group can be requested.
+   It was 72 bits, which is the same for L <= 8. At L >= 16 it only changes
+   runs with B < 168; E1, E2 and E6 all use B = 4096.
 7. Counters: every `rl_front` cycle with tiles outstanding is exactly one of
    busy / in_empty / out_full; bubble is a subset of busy.
 8. Latency, per tile, from three timestamps: tIn (first bitmap word accepted),
@@ -93,7 +103,8 @@ person is never blocked on the RTL.
      the output buffer, including the consumer's hold time R. It is 1 when the
      consumer keeps up and R = 0.
    - `lat_first` = lat_in of tile 0 (cold start).
-   Averages and maxima are per run. The counters add about 540 FFs (seven 32-bit
+   lat_in starts when the first bitmap word reaches the input queue, so it
+   excludes memory latency. Averages and maxima are per run. The counters add about 540 FFs (seven 32-bit
    registers and three small timestamp FIFOs) to the RTL;
    E4 numbers synthesised before 20 Nov don't include them.
 9. Output buffering, `NOUT` (make) / `DECA_NOUT` (bsc), default 2:
