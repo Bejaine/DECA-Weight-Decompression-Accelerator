@@ -199,3 +199,51 @@ def test_extra_buffers_add_latency_when_consumer_bound():
         res[nout] = (c.total, c.lat_in_sum)
     assert abs(res[1][0] - res[3][0]) <= 32
     assert res[1][1] < res[2][1]
+
+
+@pytest.mark.parametrize("M,depth", [(1, 2), (7, 2), (7, 8), (40, 4), (40, 48)])
+def test_memory_latency_bit_exact(M, depth):
+    rng = np.random.default_rng(M * 100 + depth)
+    tiles = [fmt.random_tile(rng, d) for d in (0.3, 1.0, 0.0, 0.7)]
+    tiles += [(q, e) for _, q, e in fmt.edge_tiles()[:5]]
+    s = vectors.build_stream(tiles)
+    for W, L in ((32, 32), (32, 8), (8, 4)):
+        for B, T in ((4096, 0), (48, 16)):
+            got, c = cyclesim.run(W, L, s["bitmap"], s["nz"], s["scale"], s["n"],
+                                  B_bits=B, T=T, in_depth=depth, M=M)
+            assert vectors.compare(got, s["expected"]) == []
+
+
+def test_memory_latency_follows_littles_law():
+    """Shallow queue + long latency: the period sits on n (M+2) / depth. A
+    queue deep enough for bandwidth x latency hides the latency again."""
+    rng = np.random.default_rng(21)
+    s = vectors.build_stream([fmt.random_tile(rng, 0.5) for _ in range(24)])
+    W, L, M = 32, 32, 30
+    nzw = len(s["nz"]) / s["n"]
+    d = float(np.concatenate(s["bits"]).mean())
+    for depth in (2, 4, 8):
+        _, c = cyclesim.run(W, L, s["bitmap"], s["nz"], s["scale"], s["n"],
+                            B_bits=4096, T=0, in_depth=depth, M=M)
+        m = model.roof_cycles(W, L, d, 4096, 0, M, depth, nzw)
+        assert m["bound"] == "mem_lat"
+        assert abs(c.total / s["n"] / m["tile"] - 1) < 0.05
+    _, c = cyclesim.run(W, L, s["bitmap"], s["nz"], s["scale"], s["n"],
+                        B_bits=4096, T=0, in_depth=48, M=M)
+    m = model.roof_cycles(W, L, d, 4096, 0, M, 48, nzw)
+    assert m["bound"] == "decomp"
+    assert c.total / s["n"] < 1.1 * m["tile"] + 60 / s["n"]     # + one memory round trip of fill
+
+
+@pytest.mark.parametrize("depth", [32, 64])
+def test_deep_input_queue_keeps_latency_counters_consistent(depth):
+    """Regression: with a deep bmQ several tiles' first bitmap words wait in
+    the queue; the tIn timestamp FIFO must be sized for them (it overflowed
+    at depth 64 when it had a fixed 4 entries)."""
+    rng = np.random.default_rng(depth)
+    s = vectors.build_stream([fmt.random_tile(rng, d) for d in (0.5, 0.1, 1.0, 0.7) * 3])
+    for W, L in ((32, 8), (8, 4)):
+        got, c = cyclesim.run(W, L, s["bitmap"], s["nz"], s["scale"], s["n"],
+                              B_bits=4096, T=40, in_depth=depth)
+        assert vectors.compare(got, s["expected"]) == []
+        assert c.lat_in_sum >= c.lat_front_sum
