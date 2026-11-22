@@ -46,6 +46,31 @@ def three_rate_cycles(W, L, d, B_bytes, T) -> dict:
     return dict(decomp=cd, mem=cm, matrix=T, tile=max(cd, cm, T))
 
 
+def roof_cycles(W, L, d, B_bits, T, M=0, depth=2, nz_words=None, decomp=None) -> dict:
+    """Roof-Surface (DECA Eq. 1) as cycles per tile, plus one term the paper
+    does not plot: memory LATENCY with finite input queues.
+
+      decomp  : binomial decompression cycles (the VEC term)
+      mem_bw  : bytes per tile / bandwidth          (the MEM term)
+      mem_lat : Little's law. A queue slot is held >= M + 2 cycles per item
+                (issue -> arrival after M -> dequeue -> slot free), so a
+                stream with n items per tile needs n (M + 2) / depth cycles.
+                Streams: 16 bitmap words, 16 scale bytes, nz groups of
+                max(1, L/8) words.
+      matrix  : consumer period T                   (the MTX term)
+    tile = the largest term; bound = which one it is. nz_words: measured
+    32-bit nonzero words per tile (default: 512 d / 8). decomp: use this
+    decompression time (e.g. the exact counter) instead of the binomial."""
+    nzw = nz_words if nz_words is not None else 512 * d / 8
+    groups = nzw / max(1, L // 8)
+    decomp = binomial_cycles_per_tile(W, L, d) if decomp is None else decomp
+    mem_bw = (64 + 16 + 4 * nzw) * 8 / B_bits
+    mem_lat = max(16, groups) * (M + 2) / depth          # bitmap and scale: 16 each
+    terms = dict(decomp=decomp, mem_bw=mem_bw, mem_lat=mem_lat, matrix=float(T))
+    bound = max(terms, key=terms.get)
+    return dict(terms, tile=terms[bound], bound=bound)
+
+
 def exact_cycles_per_tile(bits: np.ndarray, W: int, L: int):
     """bits: 512-element 0/1 array. Returns (cycles, bubbles)."""
     ks = bits.reshape(TILE // W, W).sum(axis=1)

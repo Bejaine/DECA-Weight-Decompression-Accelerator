@@ -81,7 +81,9 @@ class Decompressor:
         self.c = Counters()
         # latency instrumentation: free-running cycle count + timestamp FIFOs
         self.now, self.bmWord, self.firstSeen = 0, 0, False
-        self.tInQ, self.tStartQ, self.tDoneQ = Fifo(4), Fifo(4), Fifo(max(1, nout - 1))
+        # tInQ: tiles from first bitmap word to done (incl. tiles waiting in bmQ)
+        self.tInQ = Fifo(in_depth // 16 + 4)
+        self.tStartQ, self.tDoneQ = Fifo(4), Fifo(max(1, nout - 1))
 
     # ---- interface methods that carry instrumentation ----------------------
     def put_bitmap(self, x):
@@ -211,29 +213,59 @@ class Decompressor:
 
 
 def run(W, L, bitmap, nz, scales, n_tiles, B_bits=512, T=16, latency=0,
-        in_depth=2, max_cycles=None, nout=2, R=0):
+        in_depth=2, max_cycles=None, nout=2, R=0, M=0):
     """Testbench twin. bitmap/scales: 16 entries per tile; nz: word stream.
     R = cycles the consumer holds the output buffer after accepting a tile.
+    M = memory latency per request: issued in cycle c, put into the input
+    queue in cycle c + M; issued only if in flight + queued < in_depth.
     Returns (list of 512-entry tiles, Counters)."""
     dut = Decompressor(W, L, in_depth, nout)
     dut.tilesTodo = n_tiles
     bm_p = sc_p = nz_p = 0
-    credit, cap = 0, max(B_bits, 72)
+    credit, cap = 0, max(B_bits, 40 + 32 * max(1, L // 8))   # >= one request per stream
     busy_cnt, tiles, cyc = 0, [], 0
     holding, hold_cnt, all_in, total = False, 0, False, None
+    fly = {"bm": [], "sc": [], "nz": []}       # (issue cycle, payload), oldest first
     max_cycles = max_cycles or (20000 + n_tiles * 100000)
     while not all_in or holding:
         # feeder (memory model): B bits of credit per cycle, no banking beyond cap
         if cyc >= latency:
             credit = min(credit + B_bits, cap)
-            if bm_p < 16 * n_tiles and dut.bmQ.not_full and credit >= 32:
-                dut.put_bitmap(bitmap[bm_p]); bm_p += 1; credit -= 32
-            if sc_p < 16 * n_tiles and dut.scQ.not_full and credit >= 8:
-                dut.scQ.enq(scales[sc_p]); sc_p += 1; credit -= 8
-            if nz_p < len(nz) and dut.nzQ.not_full and credit >= 32:
-                n = min(dut.NZW, len(nz) - nz_p, credit // 32)
-                data = sum(nz[nz_p + i] << (32 * i) for i in range(n))
-                dut.nzQ.enq((data, n)); nz_p += n; credit -= 32 * n
+            direct = M == 0
+            arr = {k: (not direct) and bool(v) and cyc - v[0][0] >= M for k, v in fly.items()}
+            occ = {"bm": len(dut.bmQ.items), "sc": len(dut.scQ.items), "nz": len(dut.nzQ.items)}
+            slot = {k: len(fly[k]) + occ[k] < in_depth for k in fly}
+            iss = {}
+            iss["bm"] = bm_p < 16 * n_tiles and credit >= 32 and slot["bm"]
+            if iss["bm"]:
+                credit -= 32
+            iss["sc"] = sc_p < 16 * n_tiles and credit >= 8 and slot["sc"]
+            if iss["sc"]:
+                credit -= 8
+            iss["nz"] = nz_p < len(nz) and credit >= 32 and slot["nz"]
+            n = min(dut.NZW, len(nz) - nz_p, credit // 32)
+            if iss["nz"]:
+                credit -= 32 * n
+            req = {"bm": bitmap[bm_p] if iss["bm"] else None,
+                   "sc": scales[sc_p] if iss["sc"] else None,
+                   "nz": (sum(nz[nz_p + i] << (32 * i) for i in range(n)), n) if iss["nz"] else None}
+            put = {k: (iss[k] if direct else arr[k]) for k in fly}
+            val = {k: (req[k] if direct else (fly[k][0][1] if arr[k] else None)) for k in fly}
+            if put["bm"]:
+                dut.put_bitmap(val["bm"])
+            if put["sc"]:
+                dut.scQ.enq(val["sc"])
+            if put["nz"]:
+                dut.nzQ.enq(val["nz"])
+            if not direct:
+                for k in fly:
+                    if arr[k]:
+                        fly[k].pop(0)
+                    if iss[k]:
+                        fly[k].append((cyc, req[k]))
+            bm_p += iss["bm"]; sc_p += iss["sc"]
+            if iss["nz"]:
+                nz_p += n
         # consumer (TMUL stand-in): accept one tile, then busy for T cycles;
         # release the output buffer R cycles after accepting (at once if R=0)
         release = holding and hold_cnt == 0
