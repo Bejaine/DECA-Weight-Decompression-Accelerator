@@ -1,4 +1,4 @@
-"""Plots 1-9 from results/results.csv and results/synth.csv.
+"""Plots 1-10 from results/results.csv, results/synth.csv and results/fmax/fmax.csv.
     PYTHONPATH=python python -m deca.plots [--backend cyclesim|bluesim]
 Colour = L (fixed order), marker/panel = W. One y-axis per panel."""
 import argparse, csv, os
@@ -396,6 +396,64 @@ def plot9(rows, out):
     fig.savefig(out, dpi=160, bbox_inches="tight"); plt.close(fig); print("wrote", out)
 
 
+def plot10(rows, fmax, out):
+    """Fmax (ECP5 place and route) per design point, and the weights per second
+    it buys: 512 weights per tile x Fmax / measured E1 cycles per tile."""
+    e1 = [r for r in rows if r["exp"] == "E1"]
+    if not fmax or not e1:
+        return
+    f = {(int(r["W"]), int(r["L"])): float(r["fmax_mhz"]) for r in fmax}
+    Ws = sorted({w for w, _ in f})
+    fig, axs = plt.subplots(1, 1 + len(Ws), figsize=(4.0 * (1 + len(Ws)), 4.2),
+                            gridspec_kw={"width_ratios": [1.3] + [1] * len(Ws)})
+    ax = axs[0]
+    x, ticks = 0, []
+    for W in Ws:
+        Ls = sorted(l for w, l in f if w == W)
+        for L in Ls:
+            ax.bar(x, f[(W, L)], width=0.8, color=L_COLOR[L], edgecolor="#fcfcfb", lw=2, zorder=3)
+            ax.annotate(f"{f[(W, L)]:.0f}", (x, f[(W, L)]), textcoords="offset points", xytext=(0, 3),
+                        ha="center", fontsize=8, color=INK)
+            x += 1
+        ticks.append((x - 1 - (len(Ls) - 1) / 2, f"W={W}"))
+        x += 0.8
+    ax.set_xticks([t for t, _ in ticks], [n for _, n in ticks])
+    ax.grid(axis="x", visible=False)
+    ax.set_ylabel("Fmax (MHz)")
+    ax.set_title("Fmax, ECP5-85F speed 6")
+    share, ymax = None, 0
+    for ax, W in zip(axs[1:], Ws):
+        for L in sorted(l for w, l in f if w == W):
+            g = sorted([r for r in e1 if int(r["W"]) == W and int(r["L"]) == L],
+                       key=lambda r: float(r["d_nominal"]))
+            if not g:
+                continue
+            d = [float(r["d_nominal"]) for r in g]
+            y = [512 * f[(W, L)] / float(r["cyc_per_tile"]) for r in g]
+            ymax = max(ymax, max(y))
+            ax.plot(d, y, color=L_COLOR[L], lw=2, ls="-", marker=W_MARK[W], ms=8, mec="#fcfcfb", mew=2,
+                    zorder=3, label=f"L={L}")
+            ax.annotate(f"L={L}", (d[-1], y[-1]), textcoords="offset points", xytext=(8, 0),
+                        va="center", fontsize=8, color=INK)
+        ax.set_xlabel("weight density d")
+        ax.set_title(f"W={W}")
+        ax.set_xlim(0, 1.18)
+        if share is None:
+            share = ax
+            ax.set_ylabel("million weights / s")
+        else:
+            ax.sharey(share)
+    share.set_ylim(0, ymax * 1.08)
+    axs[-1].legend(fontsize=8, loc="upper left", bbox_to_anchor=(1.12, 1.0), title="colour = L")
+    fig.suptitle("E4  Clock rate and delivered throughput (Fmax x tiles per cycle)",
+                 x=0.01, ha="left", fontsize=12, fontweight="bold")
+    fig.tight_layout()
+    fig.text(0.01, -0.01, "Yosys 0.68 synth_ecp5 + nextpnr-ecp5 0.11.1, seed 1, 3-pin register harness. "
+             "Cycles per tile from E1 (Bluesim, uniform weights, B = 4096, T = 0).",
+             ha="left", va="top", fontsize=8, color=MUTED)
+    fig.savefig(out, dpi=160, bbox_inches="tight"); plt.close(fig); print("wrote", out)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--backend", default=None, help="only plot rows from this backend")
@@ -425,6 +483,7 @@ def main():
     plot7(rows, o("plot7_e3_bounding_regions.png"))
     plot8(rows, o("plot8_e3_model_accuracy.png"))
     plot9(rows, o("plot9_e6in_input_buffering.png"))
+    plot10(rows, load(os.path.join(ROOT, "results", "fmax", "fmax.csv")), o("plot10_fmax_throughput.png"))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,10 @@
+W,L,depth,nout,seed,fmax_mhz,lut4,ff,crit_ns,crit_logic_cells,crit_logic_ns,crit_routing_ns,crit_start,crit_end,crit_blocks,nextpnr,yosys
+8,4,2,2,1,40.5,7187,29507,24.689,31,7.758,16.406,bmQ_data_0,tStartQ_data_1,control,nextpnr-0.11.1,Yosys 0.68
+8,8,2,2,1,42.15,7468,29550,23.723,28,7.007,16.191,sub,instance_dequantLanes_2.CASE_dequantLanes_nibs_BITS_15_TO_12_0x0_0x0_0_ETC__q5,dequantLanes,nextpnr-0.11.1,Yosys 0.68
+16,4,2,2,1,32.93,9922,30035,30.368,40,9.104,20.739,bmQ_data_0,nzQ_data_0,control,nextpnr-0.11.1,Yosys 0.68
+16,8,2,2,1,35.75,10072,30078,27.973,32,7.407,20.041,bmQ_data_0,instance_dequantLanes_2.CASE_dequantLanes_nibs_BITS_23_TO_20_0x0_0x0_0_ETC__q3,dequantLanes,nextpnr-0.11.1,Yosys 0.68
+16,16,2,2,1,33.96,11200,30293,29.447,31,8.084,20.838,sub,instance_dequantLanes_2.CASE_dequantLanes_nibs_BITS_3_TO_0_0x0_0x0_0x1_ETC__q16,dequantLanes,nextpnr-0.11.1,Yosys 0.68
+32,4,2,2,1,15.16,17505,31091,65.971,60,15.167,50.279,expQ_data_0,sclQ_data_0,expandXbar,nextpnr-0.11.1,Yosys 0.68
+32,8,2,2,1,14.88,17759,31134,67.193,61,15.284,51.384,expQ_data_0,sclQ_data_0,expandXbar,nextpnr-0.11.1,Yosys 0.68
+32,16,2,2,1,14.0,18685,31349,71.408,61,15.161,55.722,expQ_data_0,sclQ_data_0,expandXbar,nextpnr-0.11.1,Yosys 0.68
+32,32,2,2,1,14.1,20789,31780,70.927,61,15.326,55.076,expQ_data_0,sclQ_data_0,expandXbar,nextpnr-0.11.1,Yosys 0.68

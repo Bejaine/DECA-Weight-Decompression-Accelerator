@@ -3,7 +3,7 @@
 INT4 + bitmap tiles in, dense BF16 tiles out. Bluespec RTL parameterised by
 W (elements per chunk) and L (INT4 values dequantised per cycle), a bit-exact
 Python golden model, a cycle-accurate Python twin of the RTL, the analytical
-bubble model, and the sweep / synthesis / plot scripts for E1, E2, E4, E6.
+bubble model, and the sweep / synthesis / place-and-route / plot scripts for E1-E4, E6.
 
 ## Status (read this first)
 
@@ -49,7 +49,9 @@ counts change between Yosys versions, so do the whole E4 sweep on one setup.
     make smoke1 W=32 L=8 NOUT=1 BACKEND=both           # gate for a non-default buffer count
     make sims && make e3 BACKEND=both                  # E3 Roof-Surface regions -> results/results.csv
     make e6in-sims && make e6in BACKEND=both           # input buffering: memory latency x queue depth
-    make plots                        # the four plots -> results/*.png
+    make fmax-all JOBS=4              # ECP5 place and route, all nine points -> results/fmax/fmax.csv
+    make fmax W=16 L=16               # one point (needs yowasp-nextpnr-ecp5: pipx install yowasp-nextpnr-ecp5)
+    make plots                        # plots 1-10 -> results/*.png
 
 Every target also works with `BACKEND=cyclesim` (the default), so the Python
 person is never blocked on the RTL.
@@ -67,6 +69,7 @@ person is never blocked on the RTL.
     python/deca/sweep.py     smoke / e1 / e2 / e6
     python/deca/real_weights.py  OPT-125M -> pruned, quantised tiles
     synth/                 Yosys script + per-block area parser
+    synth/fmax/            ECP5 Fmax flow: 3-pin register harness, synth_ecp5 + nextpnr, report parser
 
 ## Spec decisions made in code (confirm on Day 1)
 

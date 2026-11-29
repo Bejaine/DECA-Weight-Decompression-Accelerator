@@ -30,7 +30,8 @@ CORE     = 8:4 8:8 16:4 16:8 32:4 32:8
 EXTRA    = 16:16 32:16 32:32
 SRC      = $(wildcard bsv/*.bsv)
 
-.PHONY: test sim sims verilog synth synth-all synth-merge synth-buf smoke smoke1 e1 e2 e3 e6 e6-sims e6in e6in-sims plots clean
+# Phony targets: don't create files named "test", "sim", etc.
+.PHONY: test sim sims verilog synth synth-all synth-merge synth-buf smoke smoke1 e1 e2 e3 e6 e6-sims e6in e6in-sims fmax fmax-all fmax-merge plots clean
 test:
 	$(PY) -m pytest -q tests
 
@@ -68,6 +69,24 @@ synth-buf:
 	for p in $(E6PTS); do for n in 1 2 3; do echo $$p:$$n; done; done | xargs -P $(JOBS) -I{} sh -c \
 	  'p={}; w=$${p%%:*}; r=$${p#*:}; l=$${r%%:*}; n=$${r##*:}; synth/run_synth.sh $$w $$l $(DEPTH) $$n'
 	$(MAKE) --no-print-directory synth-merge
+
+# Fmax: place and route on a Lattice ECP5 (LFE5U-85F, speed 6) with
+# yowasp-nextpnr-ecp5, every E4 point; about 5-15 min per point.
+FMAX_CSV ?= results/fmax/fmax.csv
+# Fmax is a slow sweep, so run one point at a time (or in parallel with fmax-all).
+fmax:
+	$(MAKE) --no-print-directory verilog
+	synth/fmax/run_fmax.sh $(W) $(L) $(DEPTH) $(strip $(NOUT))
+# Run Fmax on all points in parallel.
+fmax-all:
+	@for p in $(CORE) $(EXTRA); do $(MAKE) --no-print-directory verilog W=$${p%%:*} L=$${p##*:} || exit 1; done
+	printf '%s\n' $(CORE) $(EXTRA) | xargs -P $(JOBS) -I{} sh -c \
+	  'p={}; synth/fmax/run_fmax.sh $${p%%:*} $${p##*:} $(DEPTH)'
+	$(MAKE) --no-print-directory fmax-merge
+# Merge all the fmax rows into one CSV file, sorted by W:L.
+fmax-merge:
+	@mkdir -p $(dir $(FMAX_CSV))
+	@python3 -c "import csv,glob,sys; f=sorted(glob.glob('build/*/fmax/rows.csv'), key=lambda p: [int(x[1:]) for x in p.split('/')[1].split('_')[:2]]); r=[x for p in f for x in csv.DictReader(open(p))]; w=csv.DictWriter(open('$(FMAX_CSV)','w',newline=''), list(r[0].keys())) if r else sys.exit('no fmax rows yet'); w.writeheader(); w.writerows(r); print('$(FMAX_CSV):', len(f), 'design points')"
 
 smoke:
 	$(PY) -m deca.sweep smoke --backend $(BACKEND) --all --nout $(strip $(NOUT))
