@@ -3,25 +3,23 @@
 INT4 + bitmap tiles in, dense BF16 tiles out. Bluespec RTL parameterised by
 W (elements per chunk) and L (INT4 values dequantised per cycle), a bit-exact
 Python golden model, a cycle-accurate Python twin of the RTL, the analytical
-bubble model, and the sweep / synthesis / place-and-route / plot scripts for E1-E4, E6.
+bubble model, and the sweep / synthesis / place-and-route / plot scripts for
+experiments E1-E4, E6 and E6in.
 
-## Status (read this first)
+## Status
 
 | Piece | State |
 |---|---|
-| Python golden model, analytical model, cycle twin | tested: `make test` (69 tests), `make smoke` |
-| Sweeps, plots, Yosys flow, stat parser | tested (Yosys 0.33, on stand-in Verilog) |
-| Bluespec (`bsv/*.bsv`) | compiles with bsc 2026.01; Bluesim bit-exact and counter-exact (incl. latency counters) vs. the twin at all nine (W, L) points (20 Nov) |
-| `setup_fedora.sh native`, OPT-125M download | untested (package names / network) |
+| Python golden model, analytical model, cycle twin | `make test`: 69 tests pass |
+| Bluespec (`bsv/*.bsv`) | Compiles with bsc 2026.01, no warnings. Bluesim is bit-exact and counter-exact (incl. latency counters) vs. the twin at all nine (W, L) points |
+| Experiments E1, E2, E3, E6, E6in | All rerun with `BACKEND=both` (Bluesim and twin agree on every run) from a clean clone, 2 Dec |
+| E4 area | Resynthesised on the current RTL (with counters) with Yosys 0.68, 2 Dec: `results/synth.csv` |
+| E4 Fmax | ECP5, nextpnr-ecp5 0.11.1, current RTL: `results/fmax/fmax.csv` |
+| E2 real weights | 18 OPT-125M tile sets committed as `results/tiles_*.npz`, so E2 reruns without a download |
 
-The cycle twin (`python/deca/cyclesim.py`) mirrors `Decompressor.bsv` rule by
-rule and passes every test, so the *design* is validated; what is unverified
-is that the Bluespec text says the same thing. First job on Day 1:
-
-    make sim W=8 L=8 && make smoke BACKEND=both
-
-`BACKEND=both` runs Bluesim and the twin on the same tiles and stops at the
-first output or counter difference.
+All numbers in the report come from `results/`. `python3 report_numbers.py`
+prints the report's Table 1 rows, the Table 2 area row and the derived area
+numbers from those CSVs.
 
 ## Setup
 
@@ -29,49 +27,86 @@ first output or counter difference.
     Fedora:  ./setup/setup_fedora.sh        # Ubuntu 24.04 distrobox (recommended)
              ./setup/setup_fedora.sh native # build bsc from source instead
 
-Use the distrobox on Fedora so both of you run the same bsc and Yosys; LUT
-counts change between Yosys versions, so do the whole E4 sweep on one setup.
+Use the distrobox on Fedora so both of you run the same bsc and Yosys.
 `NO_TORCH=1` skips torch/transformers for whoever does not run E2.
 
-## Daily commands
+**Yosys version matters.** LUT counts change by up to about 35% per block
+between Yosys releases. Ubuntu's packaged Yosys is 0.33; every result here uses
+Yosys 0.68 and nextpnr-ecp5 0.11.1 from YoWASP. Once, inside the venv:
 
-    source .venv/bin/activate
-    make test                         # golden + cycle-model tests
-    make sim W=32 L=8                 # one Bluesim binary  -> build/W32_L8_D2/simTb
-    make sims                         # all nine (W, L) points
-    make smoke BACKEND=both           # the Nov bit-exact gate
-    make e1 BACKEND=bluesim           # E1 -> results/results.csv
-    PYTHONPATH=python python -m deca.real_weights --layer 5 --proj fc1 --density 0.5 0.3
-    make e2 BACKEND=bluesim           # E2 on results/tiles_*.npz (clustered proxy if none)
-    make synth-all                    # E4 -> results/synth.csv
-    make e6-sims && make e6 BACKEND=both   # E6 output buffering, NOUT 1/2/3 -> results/results.csv
-    make synth-buf SYNTH_CSV=build/synth_buf_all.csv   # area of NOUT 1/2/3 at the E6 points
-    make smoke1 W=32 L=8 NOUT=1 BACKEND=both           # gate for a non-default buffer count
-    make sims && make e3 BACKEND=both                  # E3 Roof-Surface regions -> results/results.csv
-    make e6in-sims && make e6in BACKEND=both           # input buffering: memory latency x queue depth
-    make fmax-all JOBS=4              # ECP5 place and route, all nine points -> results/fmax/fmax.csv
-    make fmax W=16 L=16               # one point (needs yowasp-nextpnr-ecp5: pipx install yowasp-nextpnr-ecp5)
-    make plots                        # plots 1-10 -> results/*.png
+    pip install "yowasp-yosys==0.68.*" "yowasp-nextpnr-ecp5==0.11.1.*"
+    mkdir -p ~/tools/bin
+    printf '#!/bin/sh\nexec %s/.venv/bin/yowasp-yosys "$@"\n' "$PWD" > ~/tools/bin/yosys
+    chmod +x ~/tools/bin/yosys
 
-Every target also works with `BACKEND=cyclesim` (the default), so the Python
-person is never blocked on the RTL.
+Every session:
+
+    distrobox enter deca                     # Fedora only
+    cd <repo> && source .venv/bin/activate
+    export PATH=~/tools/bin:$PATH
+    yosys -V                                 # must say 0.68
+
+## Reproduce everything
+
+    make test                                # 69 passed
+    make sims                                # nine Bluesim binaries
+    make smoke BACKEND=both                  # bit-exact gate: 9 x PASS
+
+    # E4 area (about 15 min with JOBS=4)
+    rm -f build/*/synth/rows.csv
+    make synth-all JOBS=4                    # nine (W, L) points -> results/synth.csv
+    make synth-buf JOBS=4                    # NOUT 1/2/3 at the E6 points, merged into the same CSV
+    cp results/synth.csv results/yosys-0.68/synth.csv
+
+    # Simulation experiments (start from an empty results/results.csv: sweeps append)
+    make e6-sims && make e6in-sims
+    make e1 BACKEND=both
+    make e2 BACKEND=both                     # uses results/tiles_*.npz
+    make e3 BACKEND=both
+    make e6 BACKEND=both
+    make e6in BACKEND=both
+
+    # Fmax (optional, about 1 h with JOBS=9; W=32, L=32 alone takes about an hour)
+    make fmax-all JOBS=9
+
+    make plots
+    python3 report_numbers.py
+
+To regenerate the E2 tiles from OPT-125M (about 250 MB download):
+
+    PYTHONPATH=python python -m deca.real_weights --layer 0 5 11 --proj fc1 q_proj --density 0.3 0.5 0.7
+
+## Single commands
+
+    make sim W=32 L=8                 # one Bluesim binary -> build/W32_L8_D2/simTb
+    make smoke1 W=32 L=8 NOUT=1 BACKEND=both   # gate for one point / buffer count
+    make verilog W=32 L=8             # Verilog for synthesis
+    make synth W=32 L=8               # one synthesis point
+    make fmax W=16 L=16               # one place-and-route point
+
+Every simulation target also works with `BACKEND=cyclesim` (the default), which
+needs no Bluespec, and with `BACKEND=bluesim`.
 
 ## Layout
 
     bsv/DecaTypes.bsv      parameters, types, dequant LUT, crossbar, scale, aligner shifters
     bsv/CFFifo.bsv         conflict-free FIFO with explicit status (why: see file header)
     bsv/Decompressor.bsv   the three-stage pipeline + counters
-    bsv/Tb.bsv             memory model (B bits/cycle), consumer model (T), CSV line
+    bsv/Tb.bsv             memory model (B bits/cycle, latency M), consumer model (T, R), CSV line
     python/deca/fmt.py     THE SPEC: format, quantiser, compressor, golden decompressor
-    python/deca/model.py   binomial model, DECA Sec. 6.2 formula, exact counter, dispersion
+    python/deca/model.py   binomial model, DECA Sec. 6.2 formula, Roof-Surface + latency term,
+                           exact counter, dispersion, beta-binomial
     python/deca/cyclesim.py  cycle twin of Decompressor.bsv + Tb.bsv
     python/deca/vectors.py   hex files in, Bluesim stdout out
-    python/deca/sweep.py     smoke / e1 / e2 / e6
+    python/deca/sweep.py     smoke / e1 / e2 / e3 / e6 / e6in
     python/deca/real_weights.py  OPT-125M -> pruned, quantised tiles
+    python/deca/plots.py     plots 1-10
+    report_numbers.py      report table rows and derived numbers from results/
     synth/                 Yosys script + per-block area parser
     synth/fmax/            ECP5 Fmax flow: 3-pin register harness, synth_ecp5 + nextpnr, report parser
+    results/               results.csv, synth.csv, fmax/, yosys-0.68/, tiles_*.npz, plots
 
-## Spec decisions made in code (confirm on Day 1)
+## Spec decisions made in code
 
 1. Nibble stream is padded to a 32-bit word at the end of every tile; the
    aligner drops the pad with the tile's last chunk.
@@ -84,16 +119,15 @@ person is never blocked on the RTL.
 5. L is DECA's dequant capacity Lq. DECA's 4-bit baseline is Lq = 32 (bubble-free).
 6. B is in bits per cycle (cfg.hex), T = 16, memory latency is a start-up delay.
    R (cfg.hex[6]) = cycles the consumer holds the output buffer after accepting
-   a tile: 0 copies it out at once (the default, as before), R = T reads it in
+   a tile: 0 copies it out at once (the default), R = T reads it in
    place for its whole operation. The buffer is released in cycle accept + R.
    M (cfg.hex[7]) = memory latency per request. A request issued in cycle c
-   is put into the input queue in cycle c + M. Like DECA's load queue, it is
-   only issued when its slot is free: in flight + queued < DEPTH (the
-   decompressor exposes bmCount / scCount / nzCount). M = 0 is the old model.
+   is put into the input queue in cycle c + M. It is only issued when its
+   queue slot is free: in flight + queued < DEPTH (the decompressor exposes
+   bmCount / scCount / nzCount). M = 0 means no per-request latency.
    The bandwidth credit is capped at max(B, 40 + 32 * NzWords) bits: at
    least one request of every stream, so a full nz group can be requested.
-   It was 72 bits, which is the same for L <= 8. At L >= 16 it only changes
-   runs with B < 168; E1, E2 and E6 all use B = 4096.
+   At L >= 16 this only changes runs with B < 168; E1, E2 and E6 all use B = 4096.
 7. Counters: every `rl_front` cycle with tiles outstanding is exactly one of
    busy / in_empty / out_full; bubble is a subset of busy.
 8. Latency, per tile, from three timestamps: tIn (first bitmap word accepted),
@@ -107,9 +141,9 @@ person is never blocked on the RTL.
      consumer keeps up and R = 0.
    - `lat_first` = lat_in of tile 0 (cold start).
    lat_in starts when the first bitmap word reaches the input queue, so it
-   excludes memory latency. Averages and maxima are per run. The counters add about 540 FFs (seven 32-bit
-   registers and three small timestamp FIFOs) to the RTL;
-   E4 numbers synthesised before 20 Nov don't include them.
+   excludes memory latency. Averages and maxima are per run. The counters add
+   about 570 FFs (seven 32-bit registers and three small timestamp FIFOs);
+   all area and Fmax numbers in `results/` include them.
 9. Output buffering, `NOUT` (make) / `DECA_NOUT` (bsc), default 2:
    - 1: the assembly register is the output. The back end can't write the
      next tile until the consumer releases the current one.
@@ -118,8 +152,11 @@ person is never blocked on the RTL.
    Builds go to `build/W.._L.._D.._O<n>` (no suffix for 2). Synthesis rows
    carry a `nout` column; the E4 plots use only NOUT = 2.
 
-## If the first bsc run complains
+## Troubleshooting
 
+- `simTb: bluetcl: not found` or `libtcl8.6.so` missing: put bsc's `bin` on
+  PATH and install Tcl 8.6 (`tcl` on Ubuntu).
+- Area numbers differ from `results/`: check `yosys -V` says 0.68.
 - A numeric-type mismatch on `concat(t)` or `pack(ws)`: add an explicit
   intermediate with the size bsc reports, or `unpack(pack(...))`.
 - "Rule ... conflicts" warnings in the `-show-schedule` output: there should
