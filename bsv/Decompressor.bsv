@@ -326,4 +326,4 @@ module mkDecompressor (Decompressor);
 
 endmodule
 
-endpackage// test git decoration
+endpackage

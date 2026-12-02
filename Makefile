@@ -15,7 +15,7 @@ BACKEND ?= cyclesim
 TILES   ?= 32
 JOBS    ?= 3        # parallel Yosys runs in synth-all (~2 GB RAM each)
 # Where synth-merge writes; use e.g. results/yosys-0.68/synth.csv for another Yosys.
-SYNTH_CSV ?= results/synth.csv # so a sweep can write somewhere other than results/synth.csv
+SYNTH_CSV ?= results/synth.csv
 
 # NOUT=2 keeps the old directory name, so existing builds and results stay valid
 B        = build/W$(W)_L$(L)_D$(DEPTH)$(if $(filter-out 2,$(strip $(NOUT))),_O$(strip $(NOUT)))
