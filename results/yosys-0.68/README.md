@@ -1,65 +1,64 @@
 # E4 synthesis sweep, Yosys 0.68 (YoWASP)
 
-This is the same nine-point (W, L) sweep as `results/synth.csv`, which was made
-with Yosys 0.33. It uses the same RTL, the same script (`synth/run_synth.sh`)
-and the same target (xc7, `synth_xilinx`).
+The nine-point (W, L) area sweep plus the NOUT = 1/2/3 buffer variants, on the
+current RTL (including the latency counters), resynthesised on 2 Dec. Same
+script (`synth/run_synth.sh`) and target (xc7, `synth_xilinx`) as before.
 
-- Yosys 0.68 (git sha1 38e001a6f), the YoWASP WebAssembly build installed with pipx.
+- Yosys 0.68 (git sha1 38e001a6f), the YoWASP WebAssembly build.
   The `~/tools/bin/yosys` shim runs `yowasp-yosys`.
 - bsc 2026.01 (build 9bd39e6f).
-- To reproduce:
-  `PATH=~/tools/bin:$PATH make synth-all JOBS=4 SYNTH_CSV=results/yosys-0.68/synth.csv`
-  (about 5 minutes on 12 cores).
-- `make synth-all` only reads `build/*/synth/rows.csv`. Delete those files first
-  so the CSV doesn't mix rows from different Yosys versions.
+- To reproduce (about 15 minutes with JOBS=4):
+
+      rm -f build/*/synth/rows.csv
+      make synth-all JOBS=4
+      make synth-buf JOBS=4
+      cp results/synth.csv results/yosys-0.68/synth.csv
+
+  `synth-merge` gathers every `build/*/synth/rows.csv`, so delete old rows
+  first or the CSV mixes RTL or Yosys versions.
 
 ## Files
 
 | File | Contents |
 |---|---|
-| `synth.csv` | One row per block per design point. Same columns as `results/synth.csv`. |
-| `compare_vs_0.33.csv` | LUTs, FFs and logic depth for both Yosys versions, side by side. |
-| `plot3_e4_luts_by_block.png`, `plot4_e4_throughput_vs_area.png` | Made with `python -m deca.plots --synth results/yosys-0.68/synth.csv`. |
+| `synth.csv` | One row per block per design point, NOUT 1/2/3 (the `nout` column). Same as `results/synth.csv`. |
+| `synth_buf.csv` | The rows for the three buffering points (W32/L32, W32/L8, W16/L16) at NOUT 1/2/3. |
+| `plot3_e4_luts_by_block.png`, `plot4_e4_throughput_vs_area.png` | `PYTHONPATH=python python -m deca.plots --synth results/yosys-0.68/synth.csv` (NOUT = 2 only). |
 
-## Compared with Yosys 0.33
+## Area per design point (NOUT = 2, flattened totals)
 
-| Metric | Yosys 0.33 | Yosys 0.68 |
-| :--- | :--- | :--- |
-| Flip-flops | 17.4k–19.6k | identical |
-| Total LUTs | 2,222 – 12,612 | 2,332 – 13,910 (0 to +14%) |
-| Crossbar at W=8 / 16 / 32 | 582 / 2,234 / 7,419 | 370 / 1,850 / 8,790 |
-| Logic depth at W=32 | 18–20 | 16 |
+| W | L | LUTs | FFs |
+|---|---|---|---|
+| 8 | 4 | 3,071 | 18,020 |
+| 8 | 8 | 3,188 | 18,063 |
+| 16 | 4 | 5,709 | 18,548 |
+| 16 | 8 | 5,821 | 18,591 |
+| 16 | 16 | 6,493 | 18,774 |
+| 32 | 4 | 12,210 | 19,604 |
+| 32 | 8 | 12,324 | 19,647 |
+| 32 | 16 | 12,476 | 19,830 |
+| 32 | 32 | 15,040 | 20,197 |
 
-- **Flip-flop counts are identical** at every point. Registers come straight from the RTL.
-- **Flattened LUT totals are 0 to 14% higher** in 0.68. At W=32 every point is
-  10 to 14% higher.
-- **The crossbar moves in different directions.** It is 36% smaller at W=8, 17%
-  smaller at W=16 and 18.5% larger at W=32. The W² growth is steeper in 0.68:
-  W=8 to W=32 goes from 370 to 8,790 LUTs (24x), against 582 to 7,419 (13x) in 0.33.
-- **Logic depth** (LUT levels on the longest path) is 16 at every W=32 point in
-  0.68, against 18 to 20 in 0.33. At W=8 and W=16 it is within one level.
-- **The conclusions don't change.** The crossbar dominates LUTs at W=32. The two
-  tile buffers dominate flip-flops. Only W=32/L=32 keeps up with T=16 at d=0.5.
+- **Crossbar:** 370 / 1,850 / 8,790 LUTs at W = 8 / 16 / 32, roughly W². At
+  W32/L32 it is 58% of the flattened total.
+- **Flip-flops** are dominated by the two 8,192-bit tile buffers (about 16.4k).
+- **Logic depth** (LUT levels, longest reg-to-reg path) is 14-15 at W <= 16
+  and 15-16 at W = 32.
+- Earlier numbers (before 2 Dec) came from RTL without the latency counters
+  and were 0.7k-1.1k LUTs and about 570 FFs lower. Don't mix them with these.
 
-Per-block LUT counts shift by up to about 35% between Yosys versions. Never mix
-versions within one plot, and give the Yosys version in the report.
+## Output buffering area (NOUT = 1 / 2 / 3, flattened LUTs)
 
-## Output buffering area (`synth_buf.csv`)
-
-NOUT = 1, 2, 3 output tile buffers at the three E6 points, synthesised on
-20 Nov with the same Yosys 0.68 flow. The RTL already has the latency
-counters, so the NOUT = 2 rows sit about 500 FFs above `synth.csv`.
-Command: `make synth-buf SYNTH_CSV=build/synth_buf_all.csv`. Keep only the
-rows that have a `nout` value, because synth-merge also picks up older builds.
-
-| W | L | NOUT | LUTs (flat) | FFs |
+| W | L | NOUT = 1 | NOUT = 2 | NOUT = 3 |
 |---|---|---|---|---|
-| 32 | 32 | 1 / 2 / 3 | 14,649 / 14,431 / 22,832 | 12,485 / 20,165 / 28,389 |
-| 32 | 8 | 1 / 2 / 3 | 12,135 / 12,109 / 20,459 | 11,935 / 19,615 / 27,839 |
-| 16 | 16 | 1 / 2 / 3 | 6,591 / 6,583 / 14,609 | 10,806 / 18,742 / 26,966 |
+| 32 | 32 | 14,598 | 15,040 | 22,648 |
+| 32 | 8 | 12,128 | 12,324 | 20,502 |
+| 16 | 16 | 6,428 | 6,493 | 14,908 |
 
-- **Each tile buffer is about 7,700–8,200 FFs** (512 × 16 bits = 8,192).
-- **Going from 1 to 2 buffers costs no LUTs.**
-- **Going from 2 to 3 costs about 8,000 LUTs.** The finished-tile queue becomes
-  a 2-entry `CFFifo`, which shifts all 8,192 bits on every dequeue and needs a
-  write-index mux. A circular buffer or block RAM would avoid that.
+At W32/L32 the flip-flops are 12.5k / 20.2k / 28.4k.
+
+- **Each tile buffer is about 7,700-8,200 FFs** (512 x 16 bits = 8,192).
+- **Going from 1 to 2 buffers costs at most about 440 LUTs.**
+- **Going from 2 to 3 costs about 7,600-8,400 LUTs.** The finished-tile queue
+  becomes a 2-entry `CFFifo`, which shifts all 8,192 bits on every dequeue and
+  needs a write-index mux. A circular buffer or block RAM would avoid that.
