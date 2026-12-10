@@ -10,10 +10,12 @@
 W       ?= 32
 L       ?= 8
 DEPTH   ?= 2
-NOUT    ?= 2        # output tile buffers: 1 single, 2 double (default), 3 ...
+# output tile buffers: 1 single, 2 double (default), 3 ...
+NOUT    ?= 2
 BACKEND ?= cyclesim
 TILES   ?= 32
-JOBS    ?= 3        # parallel Yosys runs in synth-all (~2 GB RAM each)
+# parallel Yosys / nextpnr runs (~2 GB RAM each)
+JOBS    ?= 3
 # Where synth-merge writes; use e.g. results/yosys-0.68/synth.csv for another Yosys.
 SYNTH_CSV ?= results/synth.csv
 
