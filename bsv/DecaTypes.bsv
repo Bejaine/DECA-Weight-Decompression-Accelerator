@@ -29,6 +29,13 @@ import Vector :: *;
 `ifndef DECA_NOUT
 `define DECA_NOUT 2
 `endif
+// Dequantiser (E5), `make DEQ=0|1`:
+//   DEQ=0 (default)        hard-wired INT4 -> BF16 (dequantLanes, a fixed
+//                          16-entry case per lane)
+//   DEQ=1 (-D DECA_LOADABLE) loadable table, as in DECA: 16 x BF16 registers
+//                          written by loadLut, read by L independent lanes
+//                          (dequantTable). Any 4-bit format (INT4, NF4,
+//                          FP4, ...) by loading different values.
 
 typedef `DECA_W           W;
 typedef `DECA_L           L;
@@ -100,6 +107,19 @@ function Vector#(L, BF16) dequantLanes (Vector#(L, Bit#(4)) nibs);
    Vector#(L, BF16) r = replicate(0);
    for (Integer i = 0; i < valueOf(L); i = i + 1)
       r[i] = dequantLut(nibs[i]);
+   return r;
+endfunction
+
+// Loadable variant (DECA_DEQ = 1): every lane is a 16:1 read of the table.
+typedef Vector#(16, BF16) DeqTable;
+
+function DeqTable int4Table = map(dequantLut, genWith(fromInteger));
+
+(* noinline *)
+function Vector#(L, BF16) dequantTable (DeqTable tbl, Vector#(L, Bit#(4)) nibs);
+   Vector#(L, BF16) r = replicate(0);
+   for (Integer i = 0; i < valueOf(L); i = i + 1)
+      r[i] = tbl[nibs[i]];
    return r;
 endfunction
 

@@ -68,6 +68,11 @@ Every session:
 
     # Fmax (optional, about 1 h with JOBS=9; W=32, L=32 alone takes about an hour)
     make fmax-all JOBS=9
+    make fmax-seeds JOBS=4                   # seeds 2-5 per point -> results/fmax/fmax_seeds.csv + fmax_seeds_summary.csv
+
+    # E5: loadable dequant table (DECA's LUT array) vs. hard-wired INT4
+    make e5 JOBS=3                           # -> results/e5/synth_deq1.csv, results/e5/e5.csv
+    make e5-sims && make smoke DEQ=1 BACKEND=both   # loadable build is bit-exact too
 
     make plots
     python3 report_numbers.py
@@ -83,6 +88,11 @@ To regenerate the E2 tiles from OPT-125M (about 250 MB download):
     make verilog W=32 L=8             # Verilog for synthesis
     make synth W=32 L=8               # one synthesis point
     make fmax W=16 L=16               # one place-and-route point
+    make sim W=32 L=8 DEQ=1           # loadable-table build -> build/W32_L8_D2_LUT/simTb
+
+Compile-time knobs: `W`, `L`, `DEPTH` (input queues), `NOUT` (output tile
+buffers, 1-3), `DEQ` (0 hard-wired INT4, 1 loadable 16-entry table). For the
+clusters see `slurm/README.md` and `setup/setup_cluster.sh`.
 
 Every simulation target also works with `BACKEND=cyclesim` (the default), which
 needs no Bluespec, and with `BACKEND=bluesim`.
@@ -104,6 +114,8 @@ needs no Bluespec, and with `BACKEND=bluesim`.
     report_numbers.py      report table rows and derived numbers from results/
     synth/                 Yosys script + per-block area parser
     synth/fmax/            ECP5 Fmax flow: 3-pin register harness, synth_ecp5 + nextpnr, report parser
+    python/deca/e5.py      E5 table: loadable vs. hard-wired dequantiser area
+    slurm/                 SLURM array jobs (Fmax seeds, synthesis) for the Ada / Turing clusters
     results/               results.csv, synth.csv, fmax/, yosys-0.68/, tiles_*.npz, plots
 
 ## Spec decisions made in code

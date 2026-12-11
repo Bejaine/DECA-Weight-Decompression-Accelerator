@@ -25,9 +25,9 @@ plt.rcParams.update({"font.size": 10, "axes.edgecolor": GRID, "axes.labelcolor":
 
 
 def load_synth(path):
-    """E4 rows only: the default double-buffered design (NOUT = 2; files from
-    before the nout column count as 2)."""
-    rows = [r for r in load(path) if r.get("nout") in (None, "", "2")]
+    """E4 rows only: the default double-buffered, hard-wired-dequant design
+    (NOUT = 2, DEQ = 0; files from before those columns count as defaults)."""
+    rows = [r for r in load(path) if r.get("nout") in (None, "", "2") and r.get("deq") in (None, "", "0")]
     return list({(r["W"], r["L"], r["block"]): r for r in rows}.values())
 
 

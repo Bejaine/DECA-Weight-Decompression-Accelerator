@@ -28,8 +28,11 @@ FIELDS = ["exp", "backend", "W", "L", "B_bits", "T", "depth", "source", "d_nomin
 COUNTERS = ("total", "busy", "bubble", "in_empty", "out_full", "lat_front_sum", "lat_front_max", "lat_in_sum", "lat_in_max", "lat_out_sum", "lat_first")
 
 
+DEQ = int(os.environ.get("DECA_DEQ", "0"))      # E5: 1 = loadable-LUT Bluesim build (make DEQ=1)
+
+
 def sim_binary(W, L, depth, nout=2):
-    suffix = "" if nout == 2 else f"_O{nout}"      # matches the Makefile's build dir
+    suffix = ("" if nout == 2 else f"_O{nout}") + ("_LUT" if DEQ == 1 else "")   # matches the Makefile's build dir
     return os.path.join(ROOT, "build", f"W{W}_L{L}_D{depth}{suffix}", "simTb")
 
 

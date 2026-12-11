@@ -44,6 +44,9 @@ import CFFifo    :: *;
 
 interface Decompressor;
    method Action   start (Bit#(16) nTiles);     // decompress this many tiles
+`ifdef DECA_LOADABLE
+   method Action   loadLut (DeqTable t);        // DECA_DEQ = 1: write the dequant table
+`endif
    // inputs: unguarded puts, test canPut* first
    method Bool     canPutBitmap;
    method Action   putBitmap (Bit#(32) w);
@@ -100,6 +103,9 @@ module mkDecompressor (Decompressor);
    Reg#(Bit#(7))         done  <- mkReg(0);   // nonzeros of this chunk already dequantised
    Reg#(Bit#(3))         phase <- mkReg(0);   // nibbles consumed in this tile, mod 8
    Reg#(Chunk)           sd    <- mkRegU;     // sparse-dequantised register
+`ifdef DECA_LOADABLE
+   Reg#(DeqTable)        lut   <- mkReg(replicate(0));   // loadable dequant table (E5)
+`endif
 
    Reg#(Bit#(16)) tilesTodo <- mkReg(0);
    Reg#(Bit#(16)) tilesDone <- mkReg(0);
@@ -165,7 +171,11 @@ module mkDecompressor (Decompressor);
                Vector#(L, Bit#(4)) nibs = replicate(0);
                for (Integer i = 0; i < l; i = i + 1)
                   nibs[i] = buffer[4 * i + 3 : 4 * i];
+`ifdef DECA_LOADABLE
+               Vector#(L, BF16) dq = dequantTable(lut, nibs);
+`else
                Vector#(L, BF16) dq = dequantLanes(nibs);
+`endif
 
                Chunk sdN = sdFill(sd, dq, done, take);
 
@@ -282,6 +292,11 @@ module mkDecompressor (Decompressor);
    method Action start (Bit#(16) nTiles);
       tilesTodo <= tilesTodo + nTiles;
    endmethod
+`ifdef DECA_LOADABLE
+   method Action loadLut (DeqTable t);
+      lut <= t;
+   endmethod
+`endif
 
    method Bool   canPutBitmap = bmQ.notFull;
    method Action putBitmap (Bit#(32) x);

@@ -77,6 +77,11 @@ module mkTb (Empty);
 
    rule rl_start (loaded && !started);
       dut.start(truncate(nTiles));
+`ifdef DECA_LOADABLE
+      // same cycle as start: rl_front first reads the table a cycle later,
+      // so timing is identical to the hard-wired build (same cycle twin)
+      dut.loadLut(int4Table);
+`endif
       started <= True;
    endrule
 

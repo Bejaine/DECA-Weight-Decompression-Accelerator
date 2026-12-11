@@ -63,10 +63,36 @@ Delivered throughput = 512 weights/tile × Fmax / E1 cycles per tile (million we
   bitmap is enqueued, or registering the fire decision, should lift W8/W16. Pipelining
   the crossbar (one register between the prefix sum and the mux) is the fix for W=32.
 
+## Seed variance (seeds 1–5)
+
+    make fmax-seeds JOBS=4      # seeds 2-5, reuses the seed-1 netlist; ~3.5 h locally
+                                # -> fmax_seeds.csv (45 runs), fmax_seeds_summary.csv
+
+| W | L | Fmax mean ± std (MHz) | Range | Critical path (runs of 5) | Mw/s at d = 0.1 / 0.5 / 1.0 |
+|---|---|---|---|---|---|
+| 8 | 4 | 39.6 ± 1.8 | 36.7–41.0 | control 5 | 317 / 232 / 159 |
+| 8 | 8 | 40.7 ± 1.4 | 38.6–42.2 | dequant 3, control 2 | 325 / 325 / 325 |
+| 16 | 4 | 32.6 ± 0.9 | 31.8–34.0 | control 3, crossbar 1, dequant 1 | 513 / 220 / 130 |
+| 16 | 8 | 33.5 ± 1.7 | 31.3–35.8 | crossbar 3, dequant 2 | 535 / 381 / 268 |
+| 16 | 16 | 31.8 ± 2.4 | 29.0–34.5 | dequant 3, control 2 | 509 / 509 / 509 |
+| 32 | 4 | 14.8 ± 0.4 | 14.3–15.2 | crossbar 5 | 390 / 108 / 59 |
+| 32 | 8 | 14.6 ± 0.4 | 14.1–15.0 | crossbar 5 | 465 / 192 / 117 |
+| 32 | 16 | 14.3 ± 0.3 | 14.0–14.8 | crossbar 5 | 457 / 320 / 229 |
+| 32 | 32 | 14.1 ± 0.4 | 13.7–14.7 | crossbar 5 | 451 / 451 / 451 |
+
+- W=32 is stable (std ~2.5%) and always limited by the expand crossbar.
+- W≤16 varies more (3–7.5%), and the critical path moves between control, the
+  dequant enable and the crossbar from seed to seed: these paths are close in length.
+- The main results hold: W16 → W32 drops Fmax ~2.2×, and W16/L16 still beats
+  W32/L32 in delivered throughput (509 vs. 451 Mw/s). Seed 1 was a lucky seed for
+  W16/L16 (34.0 vs. a 31.8 mean), so the single-seed table overstates that margin
+  (543 vs. 451).
+- At W=16 the differences between L values are inside the seed noise; at W=32 the
+  slight decline from L=4 to L=32 (14.8 → 14.1) is about two standard deviations.
+
 ## Caveats
 
-- One seed. nextpnr results usually vary by ±5–10% across seeds, which is smaller than
-  the W=16 → W=32 gap but larger than the L-to-L differences.
+- The tables above are seed 1. See "Seed variance" below for seeds 1–5.
 - ECP5 is a 4-input-LUT FPGA with slow general routing. An ASIC (as in the paper)
   would penalise the wide crossbar less, so the absolute MHz and the W=32 crossover
   are specific to this FPGA.
