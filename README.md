@@ -10,16 +10,14 @@ experiments E1-E4, E6 and E6in.
 
 | Piece | State |
 |---|---|
-| Python golden model, analytical model, cycle twin | `make test`: 69 tests pass |
+| Python golden model, analytical model, cycle twin | `make test`: 75 tests pass |
 | Bluespec (`bsv/*.bsv`) | Compiles with bsc 2026.01, no warnings. Bluesim is bit-exact and counter-exact (incl. latency counters) vs. the twin at all nine (W, L) points |
 | Experiments E1, E2, E3, E6, E6in | All rerun with `BACKEND=both` (Bluesim and twin agree on every run) from a clean clone, 2 Dec |
 | E4 area | Resynthesised on the current RTL (with counters) with Yosys 0.68, 2 Dec: `results/synth.csv` |
-| E4 Fmax | ECP5, nextpnr-ecp5 0.11.1, current RTL: `results/fmax/fmax.csv` |
+| E4 Fmax | ECP5, nextpnr-ecp5 0.11.1, current RTL: `results/fmax/fmax.csv`; seeds 1-5 in `fmax_seeds_summary.csv` |
 | E2 real weights | 18 OPT-125M tile sets committed as `results/tiles_*.npz`, so E2 reruns without a download |
-
-All numbers in the report come from `results/`. `python3 report_numbers.py`
-prints the report's Table 1 rows, the Table 2 area row and the derived area
-numbers from those CSVs.
+| E5 loadable dequant table | `results/e5/`: ~85 LUTs per lane vs. 6 hard-wired |
+| WP2 butterfly expand network | `EXP=1`: bit-exact at all nine points; area and Fmax in `results/wp2/` |
 
 ## Setup
 
@@ -74,8 +72,12 @@ Every session:
     make e5 JOBS=3                           # -> results/e5/synth_deq1.csv, results/e5/e5.csv
     make e5-sims && make smoke DEQ=1 BACKEND=both   # loadable build is bit-exact too
 
+    # WP2: inverse-butterfly expand network vs. the W x W crossbar
+    make wp2-sims && make smoke EXP=1 BACKEND=both   # bit-exact gate
+    make wp2 JOBS=3                          # area -> results/wp2/area.csv
+    make wp2-fmax JOBS=4                     # ECP5 Fmax, seeds 1-5 -> results/wp2/fmax_bfly.csv
+
     make plots
-    python3 report_numbers.py
 
 To regenerate the E2 tiles from OPT-125M (about 250 MB download):
 
@@ -89,9 +91,11 @@ To regenerate the E2 tiles from OPT-125M (about 250 MB download):
     make synth W=32 L=8               # one synthesis point
     make fmax W=16 L=16               # one place-and-route point
     make sim W=32 L=8 DEQ=1           # loadable-table build -> build/W32_L8_D2_LUT/simTb
+    make sim W=32 L=8 EXP=1           # butterfly expand build -> build/W32_L8_D2_BF/simTb
 
 Compile-time knobs: `W`, `L`, `DEPTH` (input queues), `NOUT` (output tile
-buffers, 1-3), `DEQ` (0 hard-wired INT4, 1 loadable 16-entry table). For the
+buffers, 1-3), `DEQ` (0 hard-wired INT4, 1 loadable 16-entry table), `EXP` (0 W x W
+crossbar, 1 inverse butterfly). For the
 clusters see `slurm/README.md` and `setup/setup_cluster.sh`.
 
 Every simulation target also works with `BACKEND=cyclesim` (the default), which
@@ -99,7 +103,7 @@ needs no Bluespec, and with `BACKEND=bluesim`.
 
 ## Layout
 
-    bsv/DecaTypes.bsv      parameters, types, dequant LUT, crossbar, scale, aligner shifters
+    bsv/DecaTypes.bsv      parameters, types, dequant LUT, crossbar + butterfly expand, scale, aligner shifters
     bsv/CFFifo.bsv         conflict-free FIFO with explicit status (why: see file header)
     bsv/Decompressor.bsv   the three-stage pipeline + counters
     bsv/Tb.bsv             memory model (B bits/cycle, latency M), consumer model (T, R), CSV line
@@ -111,10 +115,12 @@ needs no Bluespec, and with `BACKEND=bluesim`.
     python/deca/sweep.py     smoke / e1 / e2 / e3 / e6 / e6in
     python/deca/real_weights.py  OPT-125M -> pruned, quantised tiles
     python/deca/plots.py     plots 1-10
-    report_numbers.py      report table rows and derived numbers from results/
     synth/                 Yosys script + per-block area parser
     synth/fmax/            ECP5 Fmax flow: 3-pin register harness, synth_ecp5 + nextpnr, report parser
     python/deca/e5.py      E5 table: loadable vs. hard-wired dequantiser area
+    python/deca/bfly.py    butterfly expand network: derivation + reference model (tests/test_bfly.py)
+    python/deca/wp2.py     WP2 table: butterfly vs. crossbar area
+    python/deca/fmax_seeds.py  Fmax mean/std over place-and-route seeds
     slurm/                 SLURM array jobs (Fmax seeds, synthesis) for the Ada / Turing clusters
     results/               results.csv, synth.csv, fmax/, yosys-0.68/, tiles_*.npz, plots
 

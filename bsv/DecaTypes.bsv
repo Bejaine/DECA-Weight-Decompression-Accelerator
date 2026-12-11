@@ -36,6 +36,9 @@ import Vector :: *;
 //                          written by loadLut, read by L independent lanes
 //                          (dequantTable). Any 4-bit format (INT4, NF4,
 //                          FP4, ...) by loading different values.
+// Expand network, `make EXP=0|1`:
+//   EXP=0 (default)        W x W crossbar driven by a ripple prefix sum (expandXbar)
+//   EXP=1 (-D DECA_BFLY)   inverse butterfly, lg W stages of 2x2 switches (expandBfly)
 
 typedef `DECA_W           W;
 typedef `DECA_L           L;
@@ -158,6 +161,54 @@ function Chunk expandXbar (Bit#(W) mask, Chunk sd);
          dd[j] = sd[idx];
          idx   = idx + 1;
       end
+   return dd;
+endfunction
+
+// --------------------------------------------------------------------------
+// Expand on an inverse butterfly network (`make EXP=1`, -D DECA_BFLY): the
+// O(W log W) alternative to expandXbar. Same function; see python/deca/bfly.py
+// for the derivation. lg W stages, distance W/2 first; in a block [s, s+n)
+// with midpoint m = s + n/2, the switch at offset o swaps iff
+// ((o - P(m)) mod n) < n/2, where P(m) = popcount(mask[0:m]). The P(m) come
+// from a popcount tree (bottom-up block counts, then top-down
+// P(mid) = P(start) + count(left half)), i.e. 2 lg W adder levels instead of
+// the crossbar's W-long ripple.
+// --------------------------------------------------------------------------
+(* noinline *)
+function Chunk expandBfly (Bit#(W) mask, Chunk sd);
+   Integer w  = valueOf(W);
+   Integer lg = valueOf(TLog#(W));
+   // pc[k][b] = popcount of mask block b of size 2^k
+   Vector#(TAdd#(TLog#(W), 1), Vector#(W, Bit#(7))) pc = replicate(replicate(0));
+   for (Integer j = 0; j < w; j = j + 1)
+      pc[0][j] = zeroExtend(mask[j]);
+   for (Integer k = 1; k <= lg; k = k + 1)
+      for (Integer b = 0; b < w / (2 ** k); b = b + 1)
+         pc[k][b] = pc[k-1][2*b] + pc[k-1][2*b+1];
+   // pm[x] = P(x) for every block start / midpoint x
+   Vector#(W, Bit#(7)) pm = replicate(0);
+   for (Integer k = lg; k >= 1; k = k - 1) begin
+      Integer n = 2 ** k;
+      for (Integer s = 0; s < w; s = s + n)
+         pm[s + n/2] = pm[s] + pc[k-1][2*(s/n)];
+   end
+   Chunk d = sd;
+   for (Integer k = lg; k >= 1; k = k - 1) begin
+      Integer n = 2 ** k;
+      Integer h = n / 2;
+      for (Integer s = 0; s < w; s = s + n)
+         for (Integer o = 0; o < h; o = o + 1) begin
+            Bit#(7) t = fromInteger(o) - pm[s + h];
+            if (t[k-1] == 1'b0) begin             // (t mod n) < h
+               BF16 a = d[s+o];
+               d[s+o]   = d[s+o+h];
+               d[s+o+h] = a;
+            end
+         end
+   end
+   Chunk dd = replicate(0);
+   for (Integer j = 0; j < w; j = j + 1)
+      if (mask[j] == 1'b1) dd[j] = d[j];
    return dd;
 endfunction
 

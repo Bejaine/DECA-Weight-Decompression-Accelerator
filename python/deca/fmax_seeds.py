@@ -1,7 +1,7 @@
 """Fmax seed variance: summarise results/fmax/fmax_seeds.csv (nextpnr seeds 1-5
 per design point, `make fmax-seeds`) into results/fmax/fmax_seeds_summary.csv.
 
-    PYTHONPATH=python python -m deca.fmax_seeds
+    PYTHONPATH=python python -m deca.fmax_seeds [seeds.csv] [results.csv] [out.csv]
 
 Per (W, L): mean / std / min / max Fmax, how often each decompressor block holds
 the critical path, and delivered throughput (512 weights x mean Fmax / E1
@@ -44,4 +44,5 @@ def main(seeds=os.path.join(ROOT, "results", "fmax", "fmax_seeds.csv"),
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+    main(*sys.argv[1:])

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Synthesise one (W, L) point with Yosys and append per-block area to
-# results/synth.csv.   synth/run_synth.sh 32 8
+# results/synth.csv.   synth/run_synth.sh W L [DEPTH] [NOUT] [DEQ] [EXP]
 #
 # Two passes over the same Verilog:
 #   area : synth_xilinx (7-series LUT6/FDRE/CARRY4), hierarchy kept, so each
@@ -11,9 +11,9 @@
 #          netlist does not work: it doesn't treat FDRE cells as registers and
 #          reports every counter as a "loop".
 set -euo pipefail
-W=${1:?W}; L=${2:?L}; DEPTH=${3:-2}; NOUT=${4:-2}; DEQ=${5:-0}
+W=${1:?W}; L=${2:?L}; DEPTH=${3:-2}; NOUT=${4:-2}; DEQ=${5:-0}; EXP=${6:-0}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-B="$ROOT/build/W${W}_L${L}_D${DEPTH}"; [ "$NOUT" = 2 ] || B="${B}_O${NOUT}"; [ "$DEQ" = 1 ] && B="${B}_LUT"
+B="$ROOT/build/W${W}_L${L}_D${DEPTH}"; [ "$NOUT" = 2 ] || B="${B}_O${NOUT}"; [ "$DEQ" = 1 ] && B="${B}_LUT"; [ "$EXP" = 1 ] && B="${B}_BF"
 V="$B/verilog"
 [ -f "$V/mkDecompressor.v" ] || { echo "missing $V/mkDecompressor.v - run: make verilog W=$W L=$L"; exit 1; }
 mkdir -p "$B/synth" "$ROOT/results"
@@ -51,4 +51,4 @@ fi
 # per-point rows; `make synth-merge` gathers them into results/synth.csv
 # (separate files so parallel runs never write the same CSV)
 rm -f "$B/synth/rows.csv"
-python3 "$ROOT/synth/parse_stat.py" "$W" "$L" "$B/synth/stat.json" "$B/synth/ltp.txt" "$B/synth/rows.csv" "$B/synth/flat.json" "$NOUT" "$DEQ"
+python3 "$ROOT/synth/parse_stat.py" "$W" "$L" "$B/synth/stat.json" "$B/synth/ltp.txt" "$B/synth/rows.csv" "$B/synth/flat.json" "$NOUT" "$DEQ" "$EXP"

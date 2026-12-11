@@ -235,7 +235,11 @@ module mkDecompressor (Decompressor);
    rule rl_expand (expQ.notEmpty && sclQ.notFull);
       ExpIn x = expQ.first;
       expQ.deq;
+`ifdef DECA_BFLY
+      sclQ.enq(SclIn { dd: expandBfly(x.mask, x.sd), e: x.e });
+`else
       sclQ.enq(SclIn { dd: expandXbar(x.mask, x.sd), e: x.e });
+`endif
    endrule
 
    // =======================================================================

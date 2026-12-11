@@ -10,9 +10,9 @@ it passes through (the (* noinline *) modules keep their instance names).
 """
 import csv, json, os, re, subprocess, sys
 
-FIELDS = ["W", "L", "depth", "nout", "seed", "fmax_mhz", "lut4", "ff", "crit_ns", "crit_logic_cells",
+FIELDS = ["W", "L", "depth", "nout", "seed", "exp", "fmax_mhz", "lut4", "ff", "crit_ns", "crit_logic_cells",
           "crit_logic_ns", "crit_routing_ns", "crit_start", "crit_end", "crit_blocks", "nextpnr", "yosys"]
-BLOCKS = ("dequantLanes", "sdFill", "expandXbar", "scaleChunk", "alignConsume", "alignAppend")
+BLOCKS = ("dequantLanes", "sdFill", "expandXbar", "expandBfly", "scaleChunk", "alignConsume", "alignAppend")
 
 
 # Extract the register name from a cell name.
@@ -34,7 +34,7 @@ def version(cmd):
 
 
 # Parse the report.json and write a single row to rows.csv.
-def main(W, L, depth, nout, seed, d):
+def main(W, L, depth, nout, seed, d, exp="0"):
     r = json.load(open(os.path.join(d, "report.json")))
     clk = next(k for k in r["fmax"] if "clk" in k)
     fmax = r["fmax"][clk]["achieved"]
@@ -46,7 +46,7 @@ def main(W, L, depth, nout, seed, d):
     rout = [s for s in p if s["type"] == "routing"]
     cells = " ".join(s["from"]["cell"] + " " + s["to"]["cell"] for s in p)
     blocks = [b for b in BLOCKS if b in cells]
-    row = dict(W=W, L=L, depth=depth, nout=nout, seed=seed, fmax_mhz=round(fmax, 2),
+    row = dict(W=W, L=L, depth=depth, nout=nout, seed=seed, exp=exp, fmax_mhz=round(fmax, 2),
                lut4=u["TRELLIS_COMB"]["used"], ff=u["TRELLIS_FF"]["used"],
                crit_ns=round(sum(s["delay"] for s in p), 3), crit_logic_cells=len(logic),
                crit_logic_ns=round(sum(s["delay"] for s in logic), 3),
@@ -66,4 +66,4 @@ def main(W, L, depth, nout, seed, d):
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:7])
+    main(*sys.argv[1:8])

@@ -3,9 +3,11 @@
 import csv, json, os, re, subprocess, sys
 
 BLOCK = {"module_dequantLanes": "dequant", "module_dequantTable": "dequant", "module_sdFill": "sd_fill", "module_expandXbar": "crossbar",
+         "module_expandBfly": "crossbar",   # "crossbar" = the expand block, whichever network (see `exp`)
+        
          "module_scaleChunk": "scale", "module_alignConsume": "aligner",
          "module_alignAppend": "aligner", "mkDecompressor": "queues+buffers+control"}
-FIELDS = ["W", "L", "block", "luts", "ffs", "carry4", "muxf", "logic_depth", "yosys", "nout", "deq"]
+FIELDS = ["W", "L", "block", "luts", "ffs", "carry4", "muxf", "logic_depth", "yosys", "nout", "deq", "exp"]
 
 
 def count(m):
@@ -19,7 +21,7 @@ def count(m):
     return c
 
 
-def main(W, L, stat_path, ltp_path, out, flat_path=None, nout="2", deq="0"):
+def main(W, L, stat_path, ltp_path, out, flat_path=None, nout="2", deq="0", exp="0"):
     j = json.load(open(stat_path))
     agg = {}
     for name, m in j["modules"].items():
@@ -43,13 +45,13 @@ def main(W, L, stat_path, ltp_path, out, flat_path=None, nout="2", deq="0"):
         if new:
             w.writeheader()
         for blk, c in agg.items():
-            w.writerow(dict(W=W, L=L, block=blk, logic_depth=depth, yosys=ver, nout=nout, deq=deq, **c))
+            w.writerow(dict(W=W, L=L, block=blk, logic_depth=depth, yosys=ver, nout=nout, deq=deq, exp=exp, **c))
     flat = None
     if flat_path and os.path.exists(flat_path):
         mods = json.load(open(flat_path))["modules"]
         flat = count(next(m for n, m in mods.items() if n.lstrip("\\") == "mkDecompressor"))
         with open(out, "a", newline="") as f:
-            csv.DictWriter(f, FIELDS).writerow(dict(W=W, L=L, block="_flat_total", logic_depth=depth, yosys=ver, nout=nout, deq=deq, **flat))
+            csv.DictWriter(f, FIELDS).writerow(dict(W=W, L=L, block="_flat_total", logic_depth=depth, yosys=ver, nout=nout, deq=deq, exp=exp, **flat))
     tot = sum(c["luts"] for c in agg.values()), sum(c["ffs"] for c in agg.values())
     print(f"W={W} L={L}: {tot[0]} LUTs, {tot[1]} FFs, logic depth {depth} | " +
           ", ".join(f"{k}={v['luts']}" for k, v in agg.items()) +
@@ -57,4 +59,4 @@ def main(W, L, stat_path, ltp_path, out, flat_path=None, nout="2", deq="0"):
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:9])
+    main(*sys.argv[1:10])
