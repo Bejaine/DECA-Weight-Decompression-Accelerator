@@ -86,7 +86,11 @@ module mkDecompressor (Decompressor);
    Integer nch = valueOf(NChunks);
 
    // ---- queues ------------------------------------------------------------
+`ifdef DECA_FE_PRE
+   CFFifo#(InDepth, BmEnt)    bmQ  <- mkCFFifo;   // word + per-chunk popcounts
+`else
    CFFifo#(InDepth, Bit#(32)) bmQ  <- mkCFFifo;
+`endif
    CFFifo#(InDepth, Bit#(8))  scQ  <- mkCFFifo;
    CFFifo#(InDepth, NzIn)     nzQ  <- mkCFFifo;
    CFFifo#(2, ExpIn)          expQ <- mkCFFifo;
@@ -152,12 +156,26 @@ module mkDecompressor (Decompressor);
 
       if (tilesDone != tilesTodo) begin
          Bool    hdr     = bmQ.notEmpty && scQ.notEmpty;
+`ifdef DECA_FE_PRE
+         Vector#(ChunksPerWord, Bit#(W)) chunks = unpack(bmQ.first.word);
+         Bit#(W) mask    = chunks[sub];
+`ifdef DECA_FE_LAST
+         ChunkPlan pl    = bmQ.first.k[sub];
+         Bool    last    = (done == pl.lastDone);
+         Bit#(7) take    = last ? pl.lastTake : fromInteger(l);
+`else
+         Bit#(7) k       = zeroExtend(bmQ.first.k[sub]);
+`endif
+`else
          Bit#(6) shamt   = sub * fromInteger(w);
          Bit#(W) mask    = truncate(bmQ.first >> shamt);
          Bit#(7) k       = zeroExtend(pack(countOnes(mask)));
+`endif
+`ifndef DECA_FE_LAST
          Bit#(7) rem     = k - done;
          Bool    last    = (rem <= fromInteger(l));
          Bit#(7) take    = last ? rem : fromInteger(l);
+`endif
          Bool    endWord = (sub == fromInteger(cpw - 1));
          Bool    tileEnd = last && endWord && (row == 15);
          // Each tile's nibble stream is padded to a 32-bit boundary: drop the
@@ -304,7 +322,15 @@ module mkDecompressor (Decompressor);
 
    method Bool   canPutBitmap = bmQ.notFull;
    method Action putBitmap (Bit#(32) x);
+`ifdef DECA_FE_PRE
+`ifdef DECA_FE_LAST
+      bmQ.enq(BmEnt { word: x, k: chunkPlans(x) });
+`else
+      bmQ.enq(BmEnt { word: x, k: chunkCounts(x) });
+`endif
+`else
       bmQ.enq(x);
+`endif
       if (bmWord == 0) tInQ.enq(now);
       bmWord <= bmWord + 1;
    endmethod

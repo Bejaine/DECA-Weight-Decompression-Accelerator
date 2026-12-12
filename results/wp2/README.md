@@ -92,10 +92,73 @@ What it shows:
   main limit.
 - **The new limit is the front end:** bitmap queue -> popcount / take ->
   dequant-lane enables (`control`, `dequantLanes`), 26-32 ns. Precomputing chunk
-  popcounts at bitmap enqueue, or registering the fire decision, is the next step
-  (WP1 list).
+  popcounts at bitmap enqueue is done next: see "Front-end precompute"
+  below.
 - At W <= 16, seed noise is larger with the butterfly (std up to 3.5 MHz), so
   differences under ~10% there are not significant.
+
+## Front-end precompute (`FE`)
+
+With the butterfly in, the critical path was `rl_front`: bitmap queue -> shift
+out the chunk mask -> popcount -> remaining/last/take -> dequant-lane enables
+and queue writes. Both fixes do this work at `putBitmap` instead, so the cycle
+behaviour does not change (the twin and every counter stay exact):
+
+- `FE=1` (`-D DECA_FE_PRE`): `chunkCounts` stores each chunk's popcount next to
+  the bitmap word in `bmQ`. `rl_front` picks the mask and count with a mux.
+- `FE=2` (adds `-D DECA_FE_LAST`): `chunkPlans` stores, for each chunk,
+  `lastDone = L * (ceil(k/L) - 1)` (0 for k = 0) and `lastTake = k - lastDone`.
+  `rl_front` then needs only `last = (done == lastDone)` and
+  `take = last ? lastTake : L`: no subtract or compare against L on the path.
+  The arithmetic is checked in Python for every k in 0..32 at L = 4, 8, 16, 32.
+
+Commands (both with `EXP=1`):
+
+    make wp2-sims FE=2 && make smoke EXP=1 FE=2 BACKEND=both
+    make wp2-fe-synth FE=2 JOBS=3     # -> synth_exp1_fe2.csv
+    make wp2-fmax FE=2 JOBS=4         # -> fmax_bfly_fe2.csv, fmax_bfly_fe2_summary.csv
+
+**Verification:** `make smoke EXP=1 FE=1|2 BACKEND=both` passes at all nine points
+(bit- and counter-exact). `FE=1` also passes with the crossbar (W8/L4).
+
+**Area** (`synth_exp1.csv` / `_fe.csv` / `_fe2.csv`, same machine): design LUTs move
+within ±7%, which is the Yosys noise floor (e.g. W32/L32 per-block sum 9,844 /
+10,017 / 9,326). The precompute block (`bm_popcount`) is 24-57 LUTs for `FE=1`
+and 40-67 for `FE=2`. FFs grow by 12-40 (`FE=1`) and 23-96 (`FE=2`) for the wider
+`bmQ` entries.
+
+**Fmax** (ECP5, seeds 1-5, mean ± std, MHz; Mw/s at d = 0.1 / 0.5 / 1.0 for `FE=2`):
+
+| W | L | FE=0 | FE=1 | FE=2 | FE=2 vs. FE=0 | Mw/s (FE=2) |
+|---|---|---|---|---|---|---|
+| 8 | 4 | 39.2 ± 2.1 | 43.2 ± 0.6 | 46.6 ± 4.9 | 1.19x | 372 / 272 / 186 |
+| 8 | 8 | 42.6 ± 0.6 | 42.0 ± 4.9 | 43.8 ± 4.7 | 1.03x | 350 / 350 / 350 |
+| 16 | 4 | 35.9 ± 3.4 | 43.0 ± 3.0 | 45.6 ± 5.4 | 1.27x | 718 / 308 / 182 |
+| 16 | 8 | 40.1 ± 0.9 | 45.1 ± 2.8 | 49.0 ± 1.1 | 1.22x | 783 / 557 / 392 |
+| 16 | 16 | 34.1 ± 3.5 | 40.3 ± 2.4 | 41.8 ± 1.8 | 1.23x | 668 / 668 / 668 |
+| 32 | 4 | 34.2 ± 2.4 | 46.5 ± 3.0 | 49.0 ± 1.5 | 1.43x | 1292 / 358 / 196 |
+| 32 | 8 | 37.6 ± 1.5 | 47.4 ± 3.0 | 48.2 ± 1.0 | 1.28x | 1535 / 633 / 385 |
+| 32 | 16 | 34.0 ± 1.5 | 44.9 ± 3.8 | 45.1 ± 3.6 | 1.33x | 1440 / 1009 / 721 |
+| 32 | 32 | 32.4 ± 0.9 | 41.8 ± 2.4 | 43.7 ± 3.3 | 1.35x | 1397 / 1397 / 1397 |
+
+What it shows:
+
+- **Precomputing the popcount is most of the gain.** `FE=1` gives 1.2-1.4x at
+  W=32; `FE=2` adds 0-4 MHz more, which is within one std at most points. W16/L8
+  (45.1 ± 2.8 -> 49.0 ± 1.1) is the clearest extra gain.
+- **Throughput:** W32/L32 now delivers 1397 Mw/s at every density: 1.35x the
+  butterfly with the old front end (1034), 2.7x the best crossbar design (W16/L16,
+  509) and 3.1x crossbar W32/L32 (451). Per LUT that is about 0.15 Mw/s, against
+  0.077 for crossbar W16/L16 (about 1.9x).
+- **The critical path is now split.** In the `FE=2` runs, 15 of 20 W=32 critical
+  paths start at `expQ` and end at `sclQ`: the butterfly stage itself (`rl_expand`),
+  20-24 ns over 15-19 cells, 70-80% routing. In the rest, and at W <= 16, the path
+  runs from the `sub`/`done` registers to the queue writes and dequant enables (`control`). The
+  front-end fix has done what it can; a pipeline register in the middle of the
+  butterfly is the next lever at W=32.
+- Cost: no LUT change above the noise and under 100 FFs. `FE=2` is the
+  recommended setting with `EXP=1`. The default stays `FE=0` so that the
+  E1-E6 baseline builds do not change.
 
 ## Not done yet
 

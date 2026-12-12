@@ -18,6 +18,7 @@ experiments E1-E4, E6 and E6in.
 | E2 real weights | 18 OPT-125M tile sets committed as `results/tiles_*.npz`, so E2 reruns without a download |
 | E5 loadable dequant table | `results/e5/`: ~85 LUTs per lane vs. 6 hard-wired |
 | WP2 butterfly expand network | `EXP=1`: bit-exact at all nine points; area and Fmax in `results/wp2/` |
+| Front-end precompute | `FE=1` or `FE=2` (with `EXP=1`): bit-exact at all nine points; W32/L32 32 -> 44 MHz, 1397 Mw/s (`results/wp2/README.md`) |
 
 ## Setup
 
@@ -76,6 +77,8 @@ Every session:
     make wp2-sims && make smoke EXP=1 BACKEND=both   # bit-exact gate
     make wp2 JOBS=3                          # area -> results/wp2/area.csv
     make wp2-fmax JOBS=4                     # ECP5 Fmax, seeds 1-5 -> results/wp2/fmax_bfly.csv
+    make wp2-fe-synth FE=2 JOBS=3            # front-end precompute area -> results/wp2/synth_exp1_fe2.csv
+    make wp2-fmax FE=2 JOBS=4                # ... and Fmax -> results/wp2/fmax_bfly_fe2.csv
 
     make plots
 
@@ -92,10 +95,12 @@ To regenerate the E2 tiles from OPT-125M (about 250 MB download):
     make fmax W=16 L=16               # one place-and-route point
     make sim W=32 L=8 DEQ=1           # loadable-table build -> build/W32_L8_D2_LUT/simTb
     make sim W=32 L=8 EXP=1           # butterfly expand build -> build/W32_L8_D2_BF/simTb
+    make sim W=32 L=8 EXP=1 FE=2      # + precomputed chunk plans -> build/W32_L8_D2_BF_FE2/simTb
 
 Compile-time knobs: `W`, `L`, `DEPTH` (input queues), `NOUT` (output tile
 buffers, 1-3), `DEQ` (0 hard-wired INT4, 1 loadable 16-entry table), `EXP` (0 W x W
-crossbar, 1 inverse butterfly). For the
+crossbar, 1 inverse butterfly), `FE` (0 popcount in `rl_front`, 1 chunk popcounts
+precomputed at `putBitmap`, 2 per-chunk last/take plans precomputed). For the
 clusters see `slurm/README.md` and `setup/setup_cluster.sh`.
 
 Every simulation target also works with `BACKEND=cyclesim` (the default), which

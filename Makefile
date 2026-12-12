@@ -16,6 +16,11 @@ NOUT    ?= 2
 DEQ     ?= 0
 # expand network: 0 W x W crossbar (default), 1 inverse butterfly (WP2)
 EXP     ?= 0
+# front end: 0 popcount in rl_front (default), 1 chunk popcounts precomputed at putBitmap,
+# 2 = 1 + each chunk's last-cycle `done` and `take` precomputed too (same cycles in all three)
+FE      ?= 0
+FX = $(if $(filter 1,$(FE)),_FE)$(if $(filter 2,$(FE)),_FE2)
+FN = $(if $(filter 1,$(FE)),_fe)$(if $(filter 2,$(FE)),_fe2)
 BACKEND ?= cyclesim
 TILES   ?= 32
 # parallel Yosys / nextpnr runs (~2 GB RAM each)
@@ -24,12 +29,12 @@ JOBS    ?= 3
 SYNTH_CSV ?= results/synth.csv
 
 # NOUT=2 keeps the old directory name, so existing builds and results stay valid
-B        = build/W$(W)_L$(L)_D$(DEPTH)$(if $(filter-out 2,$(strip $(NOUT))),_O$(strip $(NOUT)))$(if $(filter 1,$(DEQ)),_LUT)$(if $(filter 1,$(EXP)),_BF)
+B        = build/W$(W)_L$(L)_D$(DEPTH)$(if $(filter-out 2,$(strip $(NOUT))),_O$(strip $(NOUT)))$(if $(filter 1,$(DEQ)),_LUT)$(if $(filter 1,$(EXP)),_BF)$(FX)
 BSC      = bsc
 BSC_RTS  = +RTS -K512M -RTS   # more Haskell stack for bsc's elaborator at large W/L
 BSCFLAGS = -aggressive-conditions -check-assert -show-schedule \
            -steps-warn-interval 1000000 -steps-max-intervals 20 \
-           -D DECA_W=$(W) -D DECA_L=$(L) -D DECA_FIFO_DEPTH=$(DEPTH) -D DECA_NOUT=$(strip $(NOUT)) $(if $(filter 1,$(DEQ)),-D DECA_LOADABLE) $(if $(filter 1,$(EXP)),-D DECA_BFLY) \
+           -D DECA_W=$(W) -D DECA_L=$(L) -D DECA_FIFO_DEPTH=$(DEPTH) -D DECA_NOUT=$(strip $(NOUT)) $(if $(filter 1,$(DEQ)),-D DECA_LOADABLE) $(if $(filter 1,$(EXP)),-D DECA_BFLY) $(if $(filter 1 2,$(FE)),-D DECA_FE_PRE) $(if $(filter 2,$(FE)),-D DECA_FE_LAST) \
            -p bsv:+ -bdir $(B) -info-dir $(B)
 PY       = PYTHONPATH=python python3
 CORE     = 8:4 8:8 16:4 16:8 32:4 32:8
@@ -37,7 +42,7 @@ EXTRA    = 16:16 32:16 32:32
 SRC      = $(wildcard bsv/*.bsv)
 
 # Phony targets: don't create files named "test", "sim", etc.
-.PHONY: test sim sims verilog synth synth-all synth-merge synth-buf smoke smoke1 e1 e2 e3 e5 e5-sims wp2 wp2-merge wp2-sims wp2-fmax wp2-fmax-merge e6 e6-sims e6in e6in-sims fmax fmax-all fmax-seeds fmax-seeds-merge fmax-merge plots clean
+.PHONY: test sim sims verilog synth synth-all synth-merge synth-buf smoke smoke1 e1 e2 e3 e5 e5-sims wp2 wp2-merge wp2-sims wp2-fmax wp2-fmax-merge wp2-fe-synth e6 e6-sims e6in e6in-sims fmax fmax-all fmax-seeds fmax-seeds-merge fmax-merge plots clean
 test:
 	$(PY) -m pytest -q tests
 
@@ -67,7 +72,7 @@ synth-all:
 	@python3 -c "import csv; r=list(csv.reader(open('$(SYNTH_CSV)'))); w=[max(len(x[i]) for x in r) for i in range(len(r[0]))]; print(); [print('  '.join(c.ljust(n) for c,n in zip(x,w))) for x in r]"
 synth-merge:
 	@mkdir -p $(dir $(SYNTH_CSV))
-	@python3 -c "import csv,glob,sys; f=sorted([p for p in glob.glob('build/*/synth/rows.csv') if not p.split('/')[1].endswith(('_LUT','_BF'))], key=lambda p: [int(x[1:]) for x in p.split('/')[1].split('_')[:2]]); r=[x for p in f for x in csv.DictReader(open(p))]; k=list(dict.fromkeys(c for x in r for c in x)); w=csv.DictWriter(open('$(SYNTH_CSV)','w',newline=''), k, restval='') if r else sys.exit('no synth rows yet'); w.writeheader(); w.writerows(r); print('$(SYNTH_CSV):', len(f), 'design points')"
+	@python3 -c "import csv,glob,sys; f=sorted([p for p in glob.glob('build/*/synth/rows.csv') if not p.split('/')[1].endswith(('_LUT','_BF','_FE','_FE2'))], key=lambda p: [int(x[1:]) for x in p.split('/')[1].split('_')[:2]]); r=[x for p in f for x in csv.DictReader(open(p))]; k=list(dict.fromkeys(c for x in r for c in x)); w=csv.DictWriter(open('$(SYNTH_CSV)','w',newline=''), k, restval='') if r else sys.exit('no synth rows yet'); w.writeheader(); w.writerows(r); print('$(SYNTH_CSV):', len(f), 'design points')"
 # Area of NOUT = 1, 2, 3 at the E6 points; rows carry a `nout` column.
 # Point SYNTH_CSV somewhere new: synth-merge gathers every build/*/synth.
 synth-buf:
@@ -107,15 +112,22 @@ wp2-merge:
 wp2-sims:
 	@for p in $(CORE) $(EXTRA); do $(MAKE) --no-print-directory sim W=$${p%%:*} L=$${p##*:} EXP=1 || exit 1; done
 # Fmax of the butterfly build, seeds 1-5 per point -> results/wp2/fmax_bfly.csv
+# (FE=1 / FE=2: butterfly + front-end precompute -> fmax_bfly_fe.csv / fmax_bfly_fe2.csv)
 BF_SEEDS ?= 1 2 3 4 5
 wp2-fmax:
-	@for p in $(CORE) $(EXTRA); do $(MAKE) --no-print-directory verilog W=$${p%%:*} L=$${p##*:} EXP=1 || exit 1; done
+	@for p in $(CORE) $(EXTRA); do $(MAKE) --no-print-directory verilog W=$${p%%:*} L=$${p##*:} EXP=1 FE=$(FE) || exit 1; done
 	for s in $(BF_SEEDS); do for p in $(EXTRA) $(CORE); do echo $$p:$$s; done; done | xargs -P $(JOBS) -I{} sh -c \
-	  'p={}; w=$${p%%:*}; r=$${p#*:}; l=$${r%%:*}; s=$${r##*:}; synth/fmax/run_fmax.sh $$w $$l $(DEPTH) 2 $$s 1'
+	  'p={}; w=$${p%%:*}; r=$${p#*:}; l=$${r%%:*}; s=$${r##*:}; synth/fmax/run_fmax.sh $$w $$l $(DEPTH) 2 $$s 1 $(FE)'
 	$(MAKE) --no-print-directory wp2-fmax-merge
 wp2-fmax-merge:
-	@$(E5_MERGE) 'build/W*_L*_D$(DEPTH)_BF/fmax*/rows.csv' results/wp2/fmax_bfly.csv
-	$(PY) -m deca.fmax_seeds results/wp2/fmax_bfly.csv results/results.csv results/wp2/fmax_bfly_summary.csv
+	@$(E5_MERGE) 'build/W*_L*_D$(DEPTH)_BF$(FX)/fmax*/rows.csv' results/wp2/fmax_bfly$(FN).csv
+	$(PY) -m deca.fmax_seeds results/wp2/fmax_bfly$(FN).csv results/results.csv results/wp2/fmax_bfly$(FN)_summary.csv
+# Area of butterfly + FE=1|2 -> results/wp2/synth_exp1_fe[2].csv (compare with synth_exp1.csv)
+wp2-fe-synth:
+	@for p in $(CORE) $(EXTRA); do $(MAKE) --no-print-directory verilog W=$${p%%:*} L=$${p##*:} EXP=1 FE=$(FE) || exit 1; done
+	printf '%s\n' $(CORE) $(EXTRA) | xargs -P $(JOBS) -I{} sh -c \
+	  'p={}; synth/run_synth.sh $${p%%:*} $${p##*:} $(DEPTH) 2 0 1 $(FE)'
+	@$(E5_MERGE) 'build/W*_L*_D$(DEPTH)_BF$(FX)/synth/rows.csv' results/wp2/synth_exp1$(FN).csv
 
 # Fmax: place and route on a Lattice ECP5 (LFE5U-85F, speed 6) with
 # yowasp-nextpnr-ecp5, every E4 point; about 5-15 min per point.
@@ -143,12 +155,12 @@ fmax-seeds-merge:
 	$(PY) -m deca.fmax_seeds
 fmax-merge:
 	@mkdir -p $(dir $(FMAX_CSV))
-	@python3 -c "import csv,glob,sys; f=sorted([p for p in glob.glob('build/*/fmax/rows.csv') if not p.split('/')[1].endswith(('_LUT','_BF'))], key=lambda p: [int(x[1:]) for x in p.split('/')[1].split('_')[:2]]); r=[x for p in f for x in csv.DictReader(open(p))]; w=csv.DictWriter(open('$(FMAX_CSV)','w',newline=''), list(dict.fromkeys(c for x in r for c in x)), restval='') if r else sys.exit('no fmax rows yet'); w.writeheader(); w.writerows(r); print('$(FMAX_CSV):', len(f), 'design points')"
+	@python3 -c "import csv,glob,sys; f=sorted([p for p in glob.glob('build/*/fmax/rows.csv') if not p.split('/')[1].endswith(('_LUT','_BF','_FE','_FE2'))], key=lambda p: [int(x[1:]) for x in p.split('/')[1].split('_')[:2]]); r=[x for p in f for x in csv.DictReader(open(p))]; w=csv.DictWriter(open('$(FMAX_CSV)','w',newline=''), list(dict.fromkeys(c for x in r for c in x)), restval='') if r else sys.exit('no fmax rows yet'); w.writeheader(); w.writerows(r); print('$(FMAX_CSV):', len(f), 'design points')"
 
 smoke:
-	DECA_DEQ=$(DEQ) DECA_EXP=$(EXP) $(PY) -m deca.sweep smoke --backend $(BACKEND) --all --nout $(strip $(NOUT))
+	DECA_DEQ=$(DEQ) DECA_EXP=$(EXP) DECA_FE=$(FE) $(PY) -m deca.sweep smoke --backend $(BACKEND) --all --nout $(strip $(NOUT))
 smoke1:
-	DECA_DEQ=$(DEQ) DECA_EXP=$(EXP) $(PY) -m deca.sweep smoke --backend $(BACKEND) --only $(W):$(L) --nout $(strip $(NOUT))
+	DECA_DEQ=$(DEQ) DECA_EXP=$(EXP) DECA_FE=$(FE) $(PY) -m deca.sweep smoke --backend $(BACKEND) --only $(W):$(L) --nout $(strip $(NOUT))
 e1:
 	$(PY) -m deca.sweep e1 --backend $(BACKEND) --tiles 256 --all
 e2:

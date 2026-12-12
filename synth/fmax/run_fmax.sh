@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Place and route one design point on a Lattice ECP5 and record its Fmax.
-#   synth/fmax/run_fmax.sh W L [DEPTH] [NOUT] [SEED] [EXP]
+#   synth/fmax/run_fmax.sh W L [DEPTH] [NOUT] [SEED] [EXP] [FE]
 # Needs `make verilog W=.. L=.. [DEPTH=..] [NOUT=..]` first.
 #
 # Flow (open source, YoWASP builds): Yosys synth_ecp5 -> nextpnr-ecp5 on an
@@ -9,9 +9,9 @@
 # The decompressor sits in a 3-pin harness (gen_harness.py) so every path is
 # register-to-register. Results: build/<point>/fmax/rows.csv and report.json.
 set -euo pipefail
-W=${1:?W}; L=${2:?L}; DEPTH=${3:-2}; NOUT=${4:-2}; SEED=${5:-1}; EXP=${6:-0}
+W=${1:?W}; L=${2:?L}; DEPTH=${3:-2}; NOUT=${4:-2}; SEED=${5:-1}; EXP=${6:-0}; FE=${7:-0}
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-B="$ROOT/build/W${W}_L${L}_D${DEPTH}"; [ "$NOUT" = 2 ] || B="${B}_O${NOUT}"; [ "$EXP" = 1 ] && B="${B}_BF"
+B="$ROOT/build/W${W}_L${L}_D${DEPTH}"; [ "$NOUT" = 2 ] || B="${B}_O${NOUT}"; [ "$EXP" = 1 ] && B="${B}_BF"; [ "$FE" = 1 ] && B="${B}_FE"; [ "$FE" = 2 ] && B="${B}_FE2"
 V="$B/verilog"; F="$B/fmax"
 # seed 1 keeps the original directory; other seeds get fmax_s<SEED> and reuse
 # seed 1's synthesised netlist (synthesis does not depend on the seed)
@@ -42,4 +42,4 @@ $NEXTPNR --85k --package CABGA381 --speed 6 --json "$F/fmax_top.json" --lpf-allo
          --log "$F/nextpnr.log" -q
 echo "[$(ts)] W=$W L=$L D=$DEPTH NOUT=$NOUT: nextpnr done in $((SECONDS - t0)) s"
 rm -f "$F/rows.csv"
-python3 "$ROOT/synth/fmax/parse_fmax.py" "$W" "$L" "$DEPTH" "$NOUT" "$SEED" "$F" "$EXP"
+python3 "$ROOT/synth/fmax/parse_fmax.py" "$W" "$L" "$DEPTH" "$NOUT" "$SEED" "$F" "$EXP" "$FE"

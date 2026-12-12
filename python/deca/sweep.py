@@ -30,10 +30,11 @@ COUNTERS = ("total", "busy", "bubble", "in_empty", "out_full", "lat_front_sum", 
 
 DEQ = int(os.environ.get("DECA_DEQ", "0"))      # E5: 1 = loadable-LUT Bluesim build (make DEQ=1)
 EXP = int(os.environ.get("DECA_EXP", "0"))      # WP2: 1 = butterfly expand build (make EXP=1)
+FE = int(os.environ.get("DECA_FE", "0"))        # 1|2 = front-end precompute (make FE=1|2)
 
 
 def sim_binary(W, L, depth, nout=2):
-    suffix = ("" if nout == 2 else f"_O{nout}") + ("_LUT" if DEQ == 1 else "") + ("_BF" if EXP == 1 else "")   # matches the Makefile's build dir
+    suffix = ("" if nout == 2 else f"_O{nout}") + ("_LUT" if DEQ == 1 else "") + ("_BF" if EXP == 1 else "") + {0: "", 1: "_FE", 2: "_FE2"}[FE]   # matches the Makefile's build dir
     return os.path.join(ROOT, "build", f"W{W}_L{L}_D{depth}{suffix}", "simTb")
 
 

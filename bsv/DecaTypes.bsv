@@ -36,6 +36,17 @@ import Vector :: *;
 //                          written by loadLut, read by L independent lanes
 //                          (dequantTable). Any 4-bit format (INT4, NF4,
 //                          FP4, ...) by loading different values.
+// Front-end popcount, `make FE=0|1`:
+//   FE=0 (default)         rl_front shifts the bitmap word by sub*W and
+//                          popcounts the chunk every cycle (on the critical path)
+//   FE=1 (-D DECA_FE_PRE)  putBitmap stores each chunk's popcount next to the
+//                          word in bmQ (chunkCounts); rl_front picks mask and
+//                          count with a ChunksPerWord:1 mux. Same cycles.
+//   FE=2 (+ -D DECA_FE_LAST) instead of the count, store each chunk's plan:
+//                          the `done` value of its last dequant cycle and
+//                          that cycle's `take` (chunkPlans). rl_front's
+//                          last = (done == lastDone), take = mux: no subtract
+//                          or magnitude compare on the count. Same cycles.
 // Expand network, `make EXP=0|1`:
 //   EXP=0 (default)        W x W crossbar driven by a ripple prefix sum (expandXbar)
 //   EXP=1 (-D DECA_BFLY)   inverse butterfly, lg W stages of 2x2 switches (expandBfly)
@@ -68,6 +79,22 @@ typedef struct {
    Bit#(NzInBits) data;     // word i in bits [32*i+31 : 32*i]; unused words = 0
    Bit#(4)        nWords;   // 1 .. NzWords
 } NzIn deriving (Bits, Eq);
+
+// bmQ entry with precomputed chunk popcounts (FE=1)
+typedef Vector#(ChunksPerWord, Bit#(6)) ChunkCounts;
+typedef struct {
+   Bit#(7) lastDone;        // L * (max(1, ceil(k/L)) - 1): `done` in the chunk's last cycle
+   Bit#(7) lastTake;        // k - lastDone: nonzeros taken in that cycle (0 if k = 0)
+} ChunkPlan deriving (Bits);
+typedef Vector#(ChunksPerWord, ChunkPlan) ChunkPlans;
+typedef struct {
+   Bit#(32)    word;
+`ifdef DECA_FE_LAST
+   ChunkPlans  k;           // k[c] = plan of chunk c of word (FE=2)
+`else
+   ChunkCounts k;           // k[c] = popcount of chunk c of word (FE=1)
+`endif
+} BmEnt deriving (Bits);
 
 typedef struct {
    Bit#(W) mask;            // bitmap bits of this chunk, LSB = first element
@@ -123,6 +150,32 @@ function Vector#(L, BF16) dequantTable (DeqTable tbl, Vector#(L, Bit#(4)) nibs);
    Vector#(L, BF16) r = replicate(0);
    for (Integer i = 0; i < valueOf(L); i = i + 1)
       r[i] = tbl[nibs[i]];
+   return r;
+endfunction
+
+// Per-chunk popcounts of a bitmap word, computed when the word is enqueued
+// (FE=1), so rl_front's critical path starts from registered counts.
+(* noinline *)
+function ChunkCounts chunkCounts (Bit#(32) word);
+   Vector#(ChunksPerWord, Bit#(W)) c = unpack(word);
+   ChunkCounts r = replicate(0);
+   for (Integer i = 0; i < valueOf(ChunksPerWord); i = i + 1)
+      r[i] = zeroExtend(pack(countOnes(c[i])));
+   return r;
+endfunction
+
+// FE=2: per-chunk plans. `done` steps 0, L, 2L, ..., so the original
+// last = (k - done <= L) holds exactly when done == lastDone, and then
+// take = k - done = lastTake (L is a power of two).
+(* noinline *)
+function ChunkPlans chunkPlans (Bit#(32) word);
+   Vector#(ChunksPerWord, Bit#(W)) c = unpack(word);
+   ChunkPlans r = ?;
+   for (Integer i = 0; i < valueOf(ChunksPerWord); i = i + 1) begin
+      Bit#(7) k  = zeroExtend(pack(countOnes(c[i])));
+      Bit#(7) ld = (k == 0) ? 0 : (((k - 1) >> valueOf(TLog#(L))) << valueOf(TLog#(L)));
+      r[i] = ChunkPlan { lastDone: ld, lastTake: k - ld };
+   end
    return r;
 endfunction
 
