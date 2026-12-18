@@ -3,7 +3,7 @@
 A parameterised, verified Bluespec implementation of the decompression pipeline
 described in [DECA: A Near-Core LLM Decompression Accelerator Grounded on a 3D
 Roofline Model](https://arxiv.org/abs/2505.19349) (Gerogiannis et al.). The design
-takes compressed weight tiles (sparse bitmap + INT4 values + per-row scales) and
+takes compressed weight tiles (sparse bitmap + INT4 values + per row scales) and
 turns them into dense BF16 tiles for a matrix engine.
 
 The repository includes:
