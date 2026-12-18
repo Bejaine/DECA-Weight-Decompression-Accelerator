@@ -1,4 +1,4 @@
-# DECA-RTL: an open RTL implementation of a near-core LLM weight decompressor
+# DECA-RTL: An Open RTL Implementation of a Near-Core LLM Weight Decompressor
 
 A parameterised, verified Bluespec implementation of the decompression pipeline
 described in [DECA: A Near-Core LLM Decompression Accelerator Grounded on a 3D
